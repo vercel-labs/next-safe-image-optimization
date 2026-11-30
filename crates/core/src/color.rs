@@ -6,45 +6,7 @@
 //! options reject profiles over 10 MB and cap LUT sizes.
 
 use image::DynamicImage;
-use moxcms::{ColorProfile, DataColorSpace, Layout, Matrix3d, ToneReprCurve, TransformOptions};
-
-fn matrices_close(a: Matrix3d, b: Matrix3d) -> bool {
-    a.v.into_iter()
-        .flatten()
-        .zip(b.v.into_iter().flatten())
-        .all(|(a, b)| (a - b).abs() <= 0.0005)
-}
-
-fn curves_close(a: Option<&ToneReprCurve>, b: Option<&ToneReprCurve>) -> bool {
-    match (a, b) {
-        (Some(ToneReprCurve::Parametric(a)), Some(ToneReprCurve::Parametric(b))) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 0.0001)
-        }
-        _ => false,
-    }
-}
-
-/// Whether the source is a matrix-shaper sRGB profile, allowing for ICC fixed-point rounding.
-fn is_srgb(profile: &ColorProfile, srgb: &ColorProfile) -> bool {
-    if [
-        &profile.lut_a_to_b_perceptual,
-        &profile.lut_a_to_b_colorimetric,
-        &profile.lut_a_to_b_saturation,
-        &profile.lut_b_to_a_perceptual,
-        &profile.lut_b_to_a_colorimetric,
-        &profile.lut_b_to_a_saturation,
-        &profile.gamut,
-    ]
-    .into_iter()
-    .any(Option::is_some)
-    {
-        return false;
-    }
-    matrices_close(profile.rgb_to_xyz_matrix(), srgb.rgb_to_xyz_matrix())
-        && curves_close(profile.red_trc.as_ref(), srgb.red_trc.as_ref())
-        && curves_close(profile.green_trc.as_ref(), srgb.green_trc.as_ref())
-        && curves_close(profile.blue_trc.as_ref(), srgb.blue_trc.as_ref())
-}
+use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
 /// Invalid or unsupported profiles are ignored, as browsers do.
 pub fn to_srgb(img: DynamicImage, icc: &[u8]) -> DynamicImage {
@@ -60,10 +22,6 @@ pub fn to_srgb(img: DynamicImage, icc: &[u8]) -> DynamicImage {
         _ => return img,
     };
     let srgb = ColorProfile::new_srgb();
-    // Avoid a costly identity transform for the common sRGB case.
-    if is_srgb(&profile, &srgb) {
-        return img;
-    }
     let Ok(transform) =
         profile.create_transform_8bit(layout, &srgb, layout, TransformOptions::default())
     else {
@@ -146,25 +104,6 @@ mod tests {
         tag[48..51].fill(1);
         tag[64] = 1;
         tag
-    }
-
-    #[test]
-    fn detects_equivalent_srgb_profiles() {
-        let srgb = ColorProfile::new_srgb();
-        assert!(is_srgb(&srgb, &srgb));
-        assert!(!is_srgb(&ColorProfile::new_display_p3(), &srgb));
-
-        // ICC fixed-point fields vary slightly between otherwise identical sRGB profiles.
-        let mut quantized = srgb.clone();
-        quantized.red_colorant.x += 0.0002;
-        let Some(ToneReprCurve::Parametric(curve)) = quantized.red_trc.as_mut() else {
-            unreachable!()
-        };
-        curve[0] += 0.00004;
-        assert!(is_srgb(&quantized, &srgb));
-
-        quantized.green_colorant.y += 0.001;
-        assert!(!is_srgb(&quantized, &srgb));
     }
 
     #[test]

@@ -48,29 +48,30 @@ describe('limits', () => {
   test('limitInputPixels', async () => {
     const input = await fromRaw(pattern(100, 100)).png().toBuffer()
     await assertRejectsWithCode(
-      pool.prepare(input).limitInputPixels(9999).toBuffer(),
+      pool.prepare(input).limitInputPixels(9999).png().toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
     await assertRejectsWithCode(
       pool.prepare(input).limitInputPixels(9999).metadata(),
       'ERR_LIMIT_EXCEEDED',
     )
-    await pool.prepare(input).limitInputPixels(10000).toBuffer()
-    await pool.prepare(input).limitInputPixels(0).toBuffer()
+    await pool.prepare(input).limitInputPixels(10000).png().toBuffer()
+    await pool.prepare(input).limitInputPixels(0).png().toBuffer()
     await pool.prepare(input).limitInputPixels(0).metadata()
   })
 
   test('limitAllocatorMemoryBytes', async () => {
     const input = await fromRaw(pattern(100, 100)).png().toBuffer()
     await assertRejectsWithCode(
-      pool.prepare(input).limitAllocatorMemoryBytes(20_000).toBuffer(),
+      pool.prepare(input).limitAllocatorMemoryBytes(20_000).png().toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
     await pool
       .prepare(input)
       .limitAllocatorMemoryBytes(1024 * 1024)
+      .png()
       .toBuffer()
-    await pool.prepare(input).limitAllocatorMemoryBytes(0).toBuffer()
+    await pool.prepare(input).limitAllocatorMemoryBytes(0).png().toBuffer()
   })
 
   test('limitOutputBytes', async () => {
@@ -95,7 +96,7 @@ describe('limits', () => {
     // The decoded image (30 KB) fits, but not with the decoder's and encoder's buffers.
     const input = await fromRaw(pattern(100, 100)).png().toBuffer()
     await assert.rejects(
-      pool.prepare(input).limitAllocatorMemoryBytes(60_000).toBuffer(),
+      pool.prepare(input).limitAllocatorMemoryBytes(60_000).png().toBuffer(),
       (error: unknown) => {
         assert.ok(error instanceof SafeImageOptimizationError)
         assert.equal(error.code, 'ERR_LIMIT_EXCEEDED')
@@ -104,7 +105,7 @@ describe('limits', () => {
       },
     )
     // The worker that exceeded the limit was replaced.
-    await pool.prepare(input).toBuffer()
+    await pool.prepare(input).png().toBuffer()
   })
 
   test('default pixel limit rejects huge declared dimensions before allocating', async () => {
@@ -113,7 +114,7 @@ describe('limits', () => {
       [0x7fffffff, 1],
     ]) {
       await assertRejectsWithCode(
-        pool.prepare(pngWithDimensions(width, height)).toBuffer(),
+        pool.prepare(pngWithDimensions(width, height)).png().toBuffer(),
         'ERR_LIMIT_EXCEEDED',
       )
     }
@@ -122,7 +123,7 @@ describe('limits', () => {
   test('default memory limit rejects large images within the pixel limit', async () => {
     // 16000x16000 RGB is 768 MB, over the 512 MiB default.
     await assertRejectsWithCode(
-      pool.prepare(pngWithDimensions(16_000, 16_000)).toBuffer(),
+      pool.prepare(pngWithDimensions(16_000, 16_000)).png().toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
   })
@@ -210,12 +211,12 @@ describe('limits', () => {
       header.writeUInt32LE(body.length, 4)
       return Buffer.concat([header, body])
     }
-    await assertRejectsWithCode(pool.prepare(wrap(vp8)).toBuffer(), 'ERR_DECODE_FAILED')
+    await assertRejectsWithCode(pool.prepare(wrap(vp8)).png().toBuffer(), 'ERR_DECODE_FAILED')
     // The largest frame VP8 can declare. image-webp would allocate it before comparing it with
     // the canvas.
     vp8.writeUInt16LE(0x3fff, 8 + 6)
     vp8.writeUInt16LE(0x3fff, 8 + 8)
-    await assertRejectsWithCode(pool.prepare(wrap(vp8)).toBuffer(), 'ERR_DECODE_FAILED')
+    await assertRejectsWithCode(pool.prepare(wrap(vp8)).png().toBuffer(), 'ERR_DECODE_FAILED')
   })
 
   test('PNG iCCP decompression bombs are bounded', async () => {
@@ -228,7 +229,7 @@ describe('limits', () => {
     const input = Buffer.concat([valid.subarray(0, 33), pngChunk('iCCP', bomb), valid.subarray(33)])
     const start = performance.now()
     try {
-      await pool.prepare(input).toBuffer()
+      await pool.prepare(input).png().toBuffer()
     } catch (error) {
       assert.ok(
         error instanceof SafeImageOptimizationError && error.code === 'ERR_LIMIT_EXCEEDED',
@@ -247,7 +248,7 @@ describe('limits', () => {
       Buffer.from([0x2c, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0]),
       Buffer.from([2, 2, 0x4c, 0x01, 0, 0x3b]),
     ])
-    await assertRejectsWithCode(pool.prepare(gif).toBuffer(), 'ERR_LIMIT_EXCEEDED')
+    await assertRejectsWithCode(pool.prepare(gif).png().toBuffer(), 'ERR_LIMIT_EXCEEDED')
   })
 
   test('progressive JPEGs with many empty scans do bounded work', async () => {
@@ -257,6 +258,7 @@ describe('limits', () => {
       const start = performance.now()
       await pool
         .prepare(input)
+        .jpeg()
         .toBuffer()
         .catch(() => {})
       return performance.now() - start
@@ -376,7 +378,7 @@ describe('limits', () => {
       exr: Buffer.concat([Buffer.from([0x76, 0x2f, 0x31, 0x01]), Buffer.alloc(16)]),
     }
     for (const [name, input] of Object.entries(inputs)) {
-      await assert.rejects(pool.prepare(input).toBuffer(), (error: unknown) => {
+      await assert.rejects(pool.prepare(input).png().toBuffer(), (error: unknown) => {
         assert.ok(error instanceof SafeImageOptimizationError, `${name}: ${String(error)}`)
         assert.equal(error.code, 'ERR_UNSUPPORTED_FORMAT', `${name}: ${error.message}`)
         assert.match(error.message, /input is not a JPEG/, name)
@@ -390,7 +392,7 @@ describe('limits', () => {
     const html = Buffer.from('<!doctype html><html></html>')
     const heif = Buffer.from('000000186674797068656963000000006d696631', 'hex')
     for (const input of [html, heif, Buffer.alloc(0), Buffer.from('RIFF')]) {
-      await assertRejectsWithCode(pool.prepare(input).toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
+      await assertRejectsWithCode(pool.prepare(input).png().toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
     }
   })
 })

@@ -99,7 +99,7 @@ pub struct TransformOptions {
     /// Clockwise degrees, a multiple of 90.
     rotate: Option<f64>,
     resize: Option<ResizeOptions>,
-    /// Defaults to the input format.
+    /// Required. Optional here only so that a missing format gets a clearer error than serde's.
     format: Option<OutputFormat>,
     jpeg: Option<JpegOptions>,
     png: Option<PngOptions>,
@@ -193,11 +193,14 @@ fn parse_resize(options: ResizeOptions) -> Result<ResizeSpec> {
     })
 }
 
-fn parse_output(options: &mut TransformOptions) -> Result<Option<OutputSpec>> {
+fn parse_output(options: &mut TransformOptions) -> Result<OutputSpec> {
     let Some(format) = options.format.take() else {
-        return Ok(None);
+        return Err(invalid(
+            "an output format is required: call jpeg(), png(), webp(), or gif() before toBuffer()"
+                .into(),
+        ));
     };
-    Ok(Some(match format {
+    Ok(match format {
         OutputFormat::Jpeg => {
             let mut spec = JpegSpec::default();
             if let Some(o) = options.jpeg.take() {
@@ -245,7 +248,7 @@ fn parse_output(options: &mut TransformOptions) -> Result<Option<OutputSpec>> {
             }
             OutputSpec::Gif(spec)
         }
-    }))
+    })
 }
 
 pub fn parse_pipeline(mut options: Box<TransformOptions>) -> Result<Pipeline> {
@@ -291,7 +294,7 @@ mod tests {
         assert_eq!(pipeline.limits.memory, 1000);
         assert_eq!(pipeline.rotate, 90);
         assert_eq!(pipeline.resize.unwrap().width, Some(10));
-        assert!(matches!(pipeline.output, Some(OutputSpec::Webp(spec)) if spec.quality == 50.0));
+        assert!(matches!(pipeline.output, OutputSpec::Webp(spec) if spec.quality == 50.0));
     }
 
     fn error(json: &str) -> Error {
@@ -306,10 +309,17 @@ mod tests {
     #[test]
     fn rejects_invalid_options() {
         for (json, prefix) in [
-            (r#"{"transform":{"rotate":45}}"#, "rotate only supports"),
             (
-                r#"{"transform":{"resize":{"width":0}}}"#,
+                r#"{"transform":{"rotate":45,"format":"png"}}"#,
+                "rotate only supports",
+            ),
+            (
+                r#"{"transform":{"resize":{"width":0},"format":"png"}}"#,
                 "resize.width must be",
+            ),
+            (
+                r#"{"transform":{"resize":{"width":10}}}"#,
+                "an output format is required",
             ),
             (
                 r#"{"transform":{"resize":{"fit":"contain"}}}"#,

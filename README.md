@@ -81,9 +81,21 @@ If both `width` and `height` are given, the image is scaled to cover the target 
 
 ## Output format options
 
-If no output format method is called, `.toBuffer()` encodes using the input format (or PNG for SVG inputs). TIFF and AVIF inputs require choosing an output format explicitly. Calling another format method replaces the previous format and its options.
+Use `.toBuffer()` to transform an image to a specified output format as a `Buffer`. A format must be specified before calling `.toBuffer()`.
 
-Pass `.toBuffer({ resolveWithObject: true })` to receive `{ data, info }` (with `format`, `width`, `height`, and `channels`) instead of just a `Buffer`.
+Pass `.toBuffer({ resolveWithObject: true })` to receive a structured object with both the `Buffer` and some information about the output file:
+
+```typescript
+{
+  data: Buffer,
+  info: {
+    format: "jpeg" | "png" | "webp" | "gif",
+    width: number,
+    height: number,
+    channels: number,
+  },
+}
+```
 
 ### `.jpeg([options])`
 

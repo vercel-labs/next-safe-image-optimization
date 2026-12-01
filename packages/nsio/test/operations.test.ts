@@ -67,6 +67,7 @@ describe('resize matches sharp', () => {
     const ours = await pool
       .prepare(input)
       .resize(100, 100, { withoutReduction: true })
+      .jpeg()
       .toBuffer({ resolveWithObject: true })
     const theirs = await sharp(input)
       .resize(100, 100, { withoutReduction: true })
@@ -79,6 +80,7 @@ describe('resize matches sharp', () => {
     const { info } = await pool
       .prepare(input)
       .resize({ width: 50 })
+      .jpeg()
       .toBuffer({ resolveWithObject: true })
     assert.deepEqual([info.width, info.height], [50, 38])
   })
@@ -109,6 +111,7 @@ describe('resize matches sharp', () => {
         .prepare(input)
         .limitAllocatorMemoryBytes(1024 * 1024)
         .resize(1000, 1000)
+        .jpeg()
         .toBuffer(),
       (error: { code?: string }) => error.code === 'ERR_LIMIT_EXCEEDED',
     )

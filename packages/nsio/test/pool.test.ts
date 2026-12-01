@@ -96,6 +96,7 @@ describe('pool', () => {
         .prepare(input)
         .timeoutMs(ms)
         .decodeTimeoutMs(ms)
+        .png()
         .toBuffer({ resolveWithObject: true })
       assert.equal(info.width, 8)
     }
@@ -110,7 +111,7 @@ describe('pool', () => {
       // `setTimeout` would treat this as 1ms, with a `TimeoutOverflowWarning`. 0 never expires.
       // Workers are only idle if they're reused.
       for (const idleTimeoutMs of [3_000_000_000, 0]) {
-        await new Pool({ idleTimeoutMs, replaceWorkerAfter: 0 }).prepare(input).toBuffer()
+        await new Pool({ idleTimeoutMs, replaceWorkerAfter: 0 }).prepare(input).png().toBuffer()
       }
       await new Promise((resolve) => setImmediate(resolve))
     } finally {
@@ -131,6 +132,7 @@ describe('pool', () => {
         pool
           .prepare(input)
           .resize(10 + i)
+          .png()
           .toBuffer({ resolveWithObject: true }),
       ),
     )
@@ -146,6 +148,7 @@ describe('pool', () => {
           pool
             .prepare(input)
             .resize(10 + i)
+            .png()
             .toBuffer({ resolveWithObject: true }),
         ),
       )
@@ -171,6 +174,7 @@ describe('pool', () => {
       .prepare(input)
       .timeoutMs(60_000)
       .resize(8)
+      .png()
       .toBuffer({ resolveWithObject: true })
     assert.equal(info.width, 8)
   })
@@ -194,6 +198,7 @@ describe('pool', () => {
       .timeoutMs(60_000)
       .decodeTimeoutMs(60_000)
       .resize(8)
+      .png()
       .toBuffer({ resolveWithObject: true })
     assert.equal(info.width, 8)
     assert.equal((await pool.prepare(input).decodeTimeoutMs(60_000).metadata()).width, 2000)
@@ -204,7 +209,7 @@ describe('pool', () => {
       const { Pool } = require('./dist/index.js')
       // A 1x1 PNG.
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')
-      new Pool({ idleTimeoutMs: 0, replaceWorkerAfter: 0 }).prepare(png).toBuffer().then(() => console.log('done'))
+      new Pool({ idleTimeoutMs: 0, replaceWorkerAfter: 0 }).prepare(png).png().toBuffer().then(() => console.log('done'))
     `
     const start = performance.now()
     const child = spawnSync(process.execPath, ['-e', script], {
@@ -259,12 +264,12 @@ describe('shutdown', () => {
     const input = await small()
     // The second one is queued.
     const submitted = [
-      pool.prepare(input).resize(10).toBuffer(),
-      pool.prepare(input).resize(11).toBuffer(),
+      pool.prepare(input).resize(10).png().toBuffer(),
+      pool.prepare(input).resize(11).png().toBuffer(),
     ]
     const closed = pool.close()
     assert.equal(pool.close(), closed)
-    await assertRejectsWithCode(pool.prepare(input).toBuffer(), 'ERR_POOL_CLOSED')
+    await assertRejectsWithCode(pool.prepare(input).png().toBuffer(), 'ERR_POOL_CLOSED')
     await Promise.all([...submitted, closed])
   })
 
@@ -276,7 +281,7 @@ describe('shutdown', () => {
       pool.prepare(input).png().toBuffer(),
     ].map((promise) => assertRejectsWithCode(promise, 'ERR_POOL_CLOSED'))
     await Promise.all([pool.destroy(), ...submitted])
-    await assertRejectsWithCode(pool.prepare(input).toBuffer(), 'ERR_POOL_CLOSED')
+    await assertRejectsWithCode(pool.prepare(input).png().toBuffer(), 'ERR_POOL_CLOSED')
   })
 
   test('destroy() after close() stops waiting', async () => {
@@ -294,9 +299,18 @@ describe('shutdown', () => {
 
   test('Symbol.asyncDispose closes the pool', async () => {
     const pool = new Pool()
-    await pool.prepare(await small()).toBuffer()
+    await pool
+      .prepare(await small())
+      .png()
+      .toBuffer()
     await pool[Symbol.asyncDispose]()
-    await assertRejectsWithCode(pool.prepare(await small()).toBuffer(), 'ERR_POOL_CLOSED')
+    await assertRejectsWithCode(
+      pool
+        .prepare(await small())
+        .png()
+        .toBuffer(),
+      'ERR_POOL_CLOSED',
+    )
   })
 })
 
@@ -311,6 +325,7 @@ describe('abort', () => {
     await assert.rejects(
       defaultPool()
         .prepare(input)
+        .png()
         .toBuffer({ signal: AbortSignal.abort(reason) }),
       (error) => error === reason,
     )
@@ -326,6 +341,7 @@ describe('abort', () => {
     await assert.rejects(
       defaultPool()
         .prepare(await small())
+        .png()
         .toBuffer({ signal: 'abort' as never }),
       { code: 'ERR_INVALID_OPTIONS' },
     )
@@ -583,6 +599,7 @@ describe(
     ): Promise<RunResult> {
       return pool.run(Buffer.alloc(16), '{}', {
         kind: 'transform',
+        outputFormat: 'png',
         timeoutMs,
         maxResponseBytes: 1024,
       })
@@ -690,6 +707,18 @@ describe(
       const malformedPool = nativeBackend(malformed, false, 0)
       await assertFails(run(malformed, undefined, false, malformedPool), 'ERR_WORKER_CRASHED')
       assert.equal(data(await run(malformed, undefined, false, malformedPool)), '1')
+
+      // PNG output for a JPEG request.
+      await assertFails(
+        pool.run(Buffer.alloc(16), '{}', {
+          kind: 'transform',
+          outputFormat: 'jpeg',
+          maxResponseBytes: 1024,
+        }),
+        'ERR_WORKER_CRASHED',
+        'the worker sent an invalid response: png output, but the request was for another format',
+      )
+      assert.equal(data(await run(path, undefined, false, pool)), '1')
     })
 
     // `close()` only resolves once the worker has exited, which would take 10s if it wasn't killed.
@@ -741,6 +770,7 @@ describe(
       ) =>
         nativeBackend(worker(script)).run(Buffer.alloc(16), '{}', {
           kind,
+          outputFormat: 'png',
           timeoutMs,
           decodeTimeoutMs,
           maxResponseBytes: 1024,

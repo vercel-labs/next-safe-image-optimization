@@ -242,8 +242,12 @@ mod tests {
                 "ERR_UNSUPPORTED_FORMAT",
             ),
             (
-                request(b"not an image", r#"{"transform":{}}"#),
+                request(b"not an image", r#"{"transform":{"format":"png"}}"#),
                 "ERR_UNSUPPORTED_FORMAT",
+            ),
+            (
+                request(b"not an image", r#"{"transform":{}}"#),
+                "ERR_INVALID_OPTIONS",
             ),
         ] {
             let (response, data) = split(handle(request, || panic!("nothing was decoded")));

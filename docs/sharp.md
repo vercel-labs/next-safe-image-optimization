@@ -28,6 +28,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 
 ## Formats
 
+- **Output format is required:** `toBuffer()` rejects with `ERR_INVALID_OPTIONS` unless an output format method (`jpeg()`, `png()`, `webp()`, or `gif()`) was called. sharp defaults to the input format. In TypeScript, a missing or second output format is also a type error, so use the pipeline that the format method returns.
 - **Unsupported formats:** HEIF input is not supported. AVIF, HEIF, and TIFF output are not supported.
 - **Animated images:** Only the first frame of animated GIF, WebP, APNG, and AVIF images is decoded (`animated('first-frame')`, the default), and animated output is not supported. `animated('reject')` rejects animated inputs with `ERR_ANIMATED` before decoding.
 - **AVIF input:** Grid (tiled) AVIFs and AVIF image sequences are rejected. Orientation (`irot`, `imir`) and cropping (`clap`) properties in the AVIF container are ignored.

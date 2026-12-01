@@ -6,7 +6,8 @@ A Node.js library built for [Next.js]'s image optimizer ([`next/image`]) with a 
 
 Untrusted images are processed using memory-safe decoders, process-level isolation, and Linux [seccomp] sandboxing.
 
-This library does not currently have a stable API. Features may be removed to reduce binary size.
+> [!WARNING]
+> This library does not currently have a stable API. Features may be changed or removed to reduce binary size.
 
 [Next.js]: https://nextjs.org/
 [`next/image`]: https://nextjs.org/docs/app/getting-started/images
@@ -56,7 +57,7 @@ Operations always run in the same order regardless of call order: `.autoOrient()
 
 ### `.autoOrient()`
 
-Rotates and flips the image using its EXIF orientation metadata, which is then stripped from the output along with all other metadata.
+Rotates and flips the image using its EXIF orientation metadata.
 
 ### `.rotate(angle)`
 
@@ -91,15 +92,19 @@ Encodes as JPEG using 4:2:0 chroma subsampling. Transparent pixels are composite
 - **`quality`**: Compression quality, `1`–`100`. Default: `80`.
 - **`mozjpeg`**: Encode with [mozjpeg] instead of the pure-Rust [`jpeg-encoder`]. Produces smaller files at the cost of slower encoding. Output is progressive when `true` and baseline when `false`. Default: `false`.
 
+In our testing, `mozjpeg: true` produces files about 20% smaller than those created by [`jpeg-encoder`] with a similar quality, but it takes roughly 5x as long. Our implementation of mozjpeg does not currently build with optimized assembly routines.
+
 [mozjpeg]: https://github.com/mozilla/mozjpeg
 [`jpeg-encoder`]: https://github.com/vstroebel/jpeg-encoder
 
 ### `.png([options])`
 
-Encodes as lossless 8-bit truecolor PNG.
+Encodes as lossless 8-bit truecolor PNG using the Rust [`png`] crate.
 
 - **`compressionLevel`**: zlib compression level, `0`–`9`. Default: `6`.
 - **`adaptiveFiltering`**: Use adaptive row filtering. Default: `true` (sharp defaults to `false`).
+
+[`png`]: https://github.com/image-rs/image-png
 
 ### `.webp([options])`
 
@@ -141,7 +146,7 @@ Rejects input images where `width * height` exceeds `pixels` with `ERR_LIMIT_EXC
 
 For SVGs (disabled by default), this applies to both the natural and rendered dimensions, but **not** to embedded raster images (`<image href="data:...">`).
 
-This limit acts as a sanity check, but should be used in combination with `.limitAllocatorMemoryBytes()`, the pool's `limitProcessMemoryBytes`, and `.timeoutMs()`, which provide much stronger guarantees against untrusted input.
+This limit acts as a sanity check, but it should be used in combination with [`.limitAllocatorMemoryBytes()`](#limitallocatormemorybytesbytes), the pool's [`limitProcessMemoryBytes`](#worker-pools) option, and [`.timeoutMs()`](#timeoutmsms), which provide much stronger guarantees against untrusted input.
 
 Default: `268_402_689` (`0x3FFF * 0x3FFF`). `0` disables this limit (not recommended).
 
@@ -151,7 +156,7 @@ Applies a best-effort limit to the total memory (in bytes) a worker's memory all
 
 Enforcement happens using a global Rust allocator shim. C/C++ dependencies (`libwebp` and `mozjpeg`) do not use this allocator shim, so estimated values are used instead.
 
-On Linux or when using WASM, `limitProcessMemoryBytes` provides much stronger security guarantees.
+On Linux or when using WASM, the pool's [`limitProcessMemoryBytes`](#worker-pools) option provides much stronger security guarantees.
 
 Default: `512 * 1024 * 1024` (512 MiB). `0` disables this limit (not recommended).
 
@@ -169,7 +174,7 @@ Default: `0` (no limit). Always set a timeout when handling untrusted images.
 
 ### `.decodeTimeoutMs(ms)`
 
-A secondary wall-time limit in milliseconds for decoding the input. This should be used in combination with `.timeoutMs()`.
+A secondary wall-time limit in milliseconds for decoding the input. This should be used in combination with [`.timeoutMs()`](#timeoutmsms).
 
 Decoding is often much faster than encoding, but time complexity bugs in a decoder are more likely to be exploitable than those in the encoder. For this reason, `decodeTimeoutMs` should be set to a much smaller value than `timeoutMs` (e.g. 50% or less).
 

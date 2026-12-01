@@ -40,7 +40,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 
 `@next/safe-image-optimization` is slower than sharp, and the gap depends on the image. Four things account for most of it:
 
-- **A worker process per image.** By default a worker handles one image and is then replaced, so every image pays for starting a worker (~0.5 ms on Linux with the fork server) and for copying the input and output through a pipe. `maxImagesPerWorker` trades that isolation for throughput.
+- **A worker process per image.** By default a worker handles one image and is then replaced, so every image pays for starting a worker (~0.5 ms on Linux with the fork server) and for copying the input and output through a pipe. `replaceWorkerAfter` trades that isolation for throughput.
 - **No shrink-on-load.** libvips decodes a JPEG at a reduced DCT scale when the result is about to be shrunk, so sharp decodes far fewer pixels when generating a thumbnail from a large JPEG. This library always decodes at full size.
 - **One thread per image.** libvips splits a single image across several threads, and this library doesn't, so the gap is widest when only one image is being processed at a time. Throughput here comes from processing several images at once, in separate workers.
 - **Resizing and encoding in Rust.** Resampling uses the `fast_image_resize` crate rather than libvips, and JPEG uses `jpeg-encoder` (or mozjpeg without assembly) rather than libjpeg-turbo.

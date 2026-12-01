@@ -59,7 +59,7 @@ An instruction count measures work, not time: it doesn't see cache misses, branc
 | `@napi-rs/image`                                         | `new Transformer(input).rotate().resize(width).<format>(quality)`                                                     |
 | `Bun.Image`                                              | `new Bun.Image(input).resize(width).<format>({ quality }).bytes()`, under Bun only                                    |
 | `@next/safe-image-optimization`                          | Default pool: one image per worker process, then the worker is replaced                                               |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` | The same, with workers reused for 64 images — the throughput cost of replacing them is the gap between these two rows |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` | The same, with workers reused for 64 images — the throughput cost of replacing them is the gap between these two rows |
 
 `Bun.Image` has no call for auto-orienting, because `autoOrient` is its constructor's default and applies the EXIF orientation before everything else, and its `resize(width)` keeps the aspect ratio like sharp's. On the small input its output has the same dimensions as sharp's and its pixels are within about 2/255 per channel; on the large one it rounds the height down to 426 where sharp rounds it up to 427.
 
@@ -97,7 +97,7 @@ Completed images per second, with 4 in flight at once. Repeat runs agreed within
 | sharp                                                    |      179 |      251 |     14.9 |
 | `@napi-rs/image`                                         |      263 |      337 |     25.3 |
 | `@next/safe-image-optimization`                          |      210 |      298 |        — |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` |      254 |      382 |        — |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      254 |      382 |        — |
 
 **3000x2000 JPEG → 640px**
 
@@ -106,7 +106,7 @@ Completed images per second, with 4 in flight at once. Repeat runs agreed within
 | sharp                                                    |     54.2 |     83.6 |      4.6 |
 | `@napi-rs/image`                                         |     25.7 |     28.4 |      8.2 |
 | `@next/safe-image-optimization`                          |     23.7 |     26.8 |        — |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` |     26.6 |     30.3 |        — |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |     26.6 |     30.3 |        — |
 
 And the same pipelines with only one image at a time, as latency per image in milliseconds (a shorter run, so the sample is smaller):
 
@@ -115,7 +115,7 @@ And the same pipelines with only one image at a time, as latency per image in mi
 | sharp                                                    |       18.0 |       10.7 |       65.0 |       41.5 |
 | `@napi-rs/image`                                         |       15.9 |       11.6 |      154.2 |      142.4 |
 | `@next/safe-image-optimization`                          |       17.8 |       11.5 |      160.2 |      142.7 |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` |       15.5 |       10.0 |      147.1 |      135.8 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |       15.5 |       10.0 |      147.1 |      135.8 |
 
 ### Bun
 
@@ -131,7 +131,7 @@ Completed images per second, with 4 in flight at once, as the median of three ru
 | `@napi-rs/image`                                         |      256 |      357 |     25.6 |
 | `Bun.Image`                                              |      561 |     3007 |        — |
 | `@next/safe-image-optimization`                          |      202 |      294 |        — |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` |      251 |      364 |        — |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      251 |      364 |        — |
 
 **3000x2000 JPEG → 640px**
 
@@ -141,7 +141,7 @@ Completed images per second, with 4 in flight at once, as the median of three ru
 | `@napi-rs/image`                                         |     25.8 |     29.0 |      8.1 |
 | `Bun.Image`                                              |      107 |      244 |        — |
 | `@next/safe-image-optimization`                          |     24.1 |     26.9 |        — |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` |     26.7 |     29.5 |        — |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |     26.7 |     29.5 |        — |
 
 And with only one image at a time, as latency per image in milliseconds (one run):
 
@@ -151,7 +151,7 @@ And with only one image at a time, as latency per image in milliseconds (one run
 | `@napi-rs/image`                                         |       18.0 |       13.9 |      172.3 |      156.4 |
 | `Bun.Image`                                              |        7.7 |        1.4 |       41.1 |       18.2 |
 | `@next/safe-image-optimization`                          |       19.4 |       12.8 |      169.5 |      151.8 |
-| `@next/safe-image-optimization (maxImagesPerWorker: 64)` |       16.1 |       10.5 |      151.7 |      132.3 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |       16.1 |       10.5 |      151.7 |      132.3 |
 
 What stands out:
 

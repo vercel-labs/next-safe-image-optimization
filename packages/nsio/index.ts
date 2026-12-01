@@ -44,8 +44,8 @@ export interface PoolOptions {
    */
   maxWorkers?: number
   /**
-   * How many times the same process (or WASM instance) can be used before being terminated and
-   * replaced.
+   * The number of images a worker process (or WASM instance) processes, one after another, before
+   * it's terminated and replaced.
    *
    * If there is a vulnerability in an image codec, a malicious input image could corrupt memory in
    * a worker, leaking information across requests. A limit of `1` ensures that memory is not shared
@@ -56,10 +56,10 @@ export interface PoolOptions {
    *
    * Default: 64 on Windows (without WASM), and 1 everywhere else
    */
-  maxImagesPerWorker?: number
+  replaceWorkerAfter?: number
   /**
    * How long to keep an idle worker alive after processing an image. This has no effect if
-   * `maxImagesPerWorker` is 1. A value of 0 never cleans up idle processes.
+   * `replaceWorkerAfter` is 1. A value of 0 never cleans up idle processes.
    *
    * Default: `10_000` (10 seconds)
    */
@@ -328,8 +328,8 @@ function createBackend(options: PoolOptions): Backend {
   if (typeof forkServer !== 'boolean') {
     throw invalid('forkServer', 'boolean', forkServer)
   }
-  const maxImagesPerWorker = optional(options.maxImagesPerWorker, (v) =>
-    checkInteger('maxImagesPerWorker', v, 0),
+  const replaceWorkerAfter = optional(options.replaceWorkerAfter, (v) =>
+    checkInteger('replaceWorkerAfter', v, 0),
   )
   const backend = process.env[BACKEND_VARIABLE] || undefined
   if (backend !== undefined) {
@@ -352,7 +352,7 @@ function createBackend(options: PoolOptions): Backend {
       wasmPath: found.path,
       maxWorkers,
       idleTimeoutMs,
-      maxImagesPerWorker: maxImagesPerWorker ?? 1,
+      replaceWorkerAfter: replaceWorkerAfter ?? 1,
       memoryLimit,
     })
   }
@@ -371,7 +371,7 @@ function createBackend(options: PoolOptions): Backend {
     workerPath: worker.path,
     maxWorkers,
     idleTimeoutMs,
-    maxImagesPerWorker: maxImagesPerWorker ?? (process.platform === 'win32' ? 64 : 1),
+    replaceWorkerAfter: replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1),
     memoryLimit,
     forkServer,
     // Local builds show the worker's stderr. Installed ones discard it (rav1d logs errors there).
@@ -381,7 +381,7 @@ function createBackend(options: PoolOptions): Backend {
 
 /**
  * A pool of workers (processes, or threads running wasm) that process images, one image per worker
- * at a time. Workers are started on demand, and exit when idle or after `maxImagesPerWorker`
+ * at a time. Workers are started on demand, and exit when idle or after `replaceWorkerAfter`
  * images. A worker that crashes or times out is replaced.
  *
  * Idle workers don't keep the process alive, so a pool doesn't need to be closed. To stop its

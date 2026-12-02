@@ -142,7 +142,7 @@ function nsioLibrary(maxWorkers: number, replaceWorkerAfter: number): Library {
     // No AVIF encoder: it only decodes AVIF.
     supports: (format) => format !== 'avif',
     run: ({ input, width, format }) => {
-      const pipeline = pool.prepare(input).timeoutMs(TIMEOUT_MS).autoOrient().resize(width)
+      const pipeline = pool.prepare(input).timeoutMs(TIMEOUT_MS).autoOrient().resize({ width })
       switch (format) {
         case 'webp':
           return pipeline.webp({ quality: QUALITY.webp }).toBuffer()

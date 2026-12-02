@@ -131,7 +131,7 @@ describe('pool', () => {
       Array.from({ length: 4 }, (_, i) =>
         pool
           .prepare(input)
-          .resize(10 + i)
+          .resize({ width: 10 + i })
           .png()
           .toBuffer({ resolveWithObject: true }),
       ),
@@ -147,7 +147,7 @@ describe('pool', () => {
         Array.from({ length: 5 }, (_, i) =>
           pool
             .prepare(input)
-            .resize(10 + i)
+            .resize({ width: 10 + i })
             .png()
             .toBuffer({ resolveWithObject: true }),
         ),
@@ -173,7 +173,7 @@ describe('pool', () => {
     const { info } = await pool
       .prepare(input)
       .timeoutMs(60_000)
-      .resize(8)
+      .resize({ width: 8 })
       .png()
       .toBuffer({ resolveWithObject: true })
     assert.equal(info.width, 8)
@@ -197,7 +197,7 @@ describe('pool', () => {
       .prepare(input)
       .timeoutMs(60_000)
       .decodeTimeoutMs(60_000)
-      .resize(8)
+      .resize({ width: 8 })
       .png()
       .toBuffer({ resolveWithObject: true })
     assert.equal(info.width, 8)
@@ -264,8 +264,8 @@ describe('shutdown', () => {
     const input = await small()
     // The second one is queued.
     const submitted = [
-      pool.prepare(input).resize(10).png().toBuffer(),
-      pool.prepare(input).resize(11).png().toBuffer(),
+      pool.prepare(input).resize({ width: 10 }).png().toBuffer(),
+      pool.prepare(input).resize({ width: 11 }).png().toBuffer(),
     ]
     const closed = pool.close()
     assert.equal(pool.close(), closed)

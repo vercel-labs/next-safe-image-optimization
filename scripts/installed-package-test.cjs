@@ -53,7 +53,7 @@ async function main() {
     const { info } = await pool
       .prepare(input)
       .timeoutMs(30_000)
-      .resize(32)
+      .resize({ width: 32 })
       [format](options)
       .toBuffer({ resolveWithObject: true })
     if (info.format !== format || info.width !== 32 || info.height !== 24) {

@@ -57,14 +57,15 @@ describe('argument validation', () => {
     )
 
   const cases: [string, (p: Pipeline<NoOutputFormat>) => Pipeline, string?][] = [
-    ['resize(0)', (p) => p.resize(0), 'resize.width must be'],
-    ['resize(-1)', (p) => p.resize(-1)],
-    ['resize(1.5)', (p) => p.resize(1.5)],
-    ['resize("10")', (p) => p.resize('10' as never), 'invalid type: string'],
-    ['resize kernel', (p) => p.resize(10, 10, { kernel: 'lanczos4' as never })],
-    ['resize kernel mitchell', (p) => p.resize(10, 10, { kernel: 'mitchell' as never })],
-    ['resize fit', (p) => p.resize(10, 10, { fit: 'contain' } as never), 'unknown field `fit`'],
-    ['resize options', (p) => p.resize(10, 10, 'cover' as never)],
+    ['resize width 0', (p) => p.resize({ width: 0 }), 'resize.width must be'],
+    ['resize width -1', (p) => p.resize({ width: -1 })],
+    ['resize width 1.5', (p) => p.resize({ width: 1.5 })],
+    ['resize width "10"', (p) => p.resize({ width: '10' as never }), 'invalid type: string'],
+    ['resize(10)', (p) => p.resize(10 as never), 'resize() requires an options object'],
+    ['resize()', (p) => (p.resize as () => Pipeline)(), 'resize() requires an options object'],
+    ['resize kernel', (p) => p.resize({ width: 10, kernel: 'lanczos4' as never })],
+    ['resize kernel mitchell', (p) => p.resize({ width: 10, kernel: 'mitchell' as never })],
+    ['resize fit', (p) => p.resize({ fit: 'contain' } as never), 'unknown field `fit`'],
     ['rotate(45)', (p) => p.rotate(45)],
     ['rotate("90")', (p) => p.rotate('90' as never)],
     ['rotate()', (p) => (p.rotate as () => Pipeline)(), 'rotate() requires an angle'],
@@ -132,7 +133,7 @@ describe('argument validation', () => {
     const input = await png()
     const { info } = await pool
       .prepare(input)
-      .resize(null, 15, { kernel: undefined })
+      .resize({ width: null as never, height: 15, kernel: undefined })
       .png(null as never)
       .toBuffer({ resolveWithObject: true })
     assert.deepEqual([info.width, info.height], [20, 15])
@@ -181,7 +182,7 @@ describe('output', () => {
   test('resolveWithObject', async () => {
     const { data, info } = await pool
       .prepare(await png())
-      .resize(20)
+      .resize({ width: 20 })
       .webp()
       .toBuffer({ resolveWithObject: true })
     assert.ok(Buffer.isBuffer(data))
@@ -201,7 +202,7 @@ describe('output', () => {
   test('pipelines can be reused', async () => {
     const pipeline = pool
       .prepare(await png())
-      .resize(10)
+      .resize({ width: 10 })
       .png()
     const [a, b] = await Promise.all([pipeline.toBuffer(), pipeline.toBuffer()])
     assert.deepEqual(a, b)
@@ -261,7 +262,7 @@ describe('metadata', () => {
   test('ignores operations', async () => {
     const meta = await pool
       .prepare(await png())
-      .resize(10)
+      .resize({ width: 10 })
       .rotate(90)
       .metadata()
     assert.deepEqual([meta.width, meta.height], [40, 30])

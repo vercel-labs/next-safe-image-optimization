@@ -73,8 +73,8 @@ fn default_output(format: InputFormat) -> Result<OutputSpec> {
         InputFormat::Webp => OutputSpec::Webp(WebpSpec::default()),
         InputFormat::Gif => OutputSpec::Gif(GifSpec::default()),
         InputFormat::Tiff | InputFormat::Avif => {
-            return Err(Error::UnsupportedFormat(format!(
-                "{} output is not supported, choose an output format explicitly",
+            return Err(Error::UnsupportedOutputFormat(format!(
+                "{} input has no default output format, choose an output format explicitly",
                 format.name().to_uppercase()
             )));
         }

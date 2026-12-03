@@ -307,14 +307,17 @@ describe('limits', () => {
     const tallerAlpha = replaceAvifPrimary(large, small)
     const shorterAlpha = replaceAvifPrimary(small, large)
     for (const input of [tallerAlpha, shorterAlpha]) {
-      await assertRejectsWithCode(pool.prepare(input).metadata(), 'ERR_UNSUPPORTED_FORMAT')
-      await assertRejectsWithCode(pool.prepare(input).png().toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
+      await assertRejectsWithCode(pool.prepare(input).metadata(), 'ERR_UNSUPPORTED_INPUT_FORMAT')
+      await assertRejectsWithCode(
+        pool.prepare(input).png().toBuffer(),
+        'ERR_UNSUPPORTED_INPUT_FORMAT',
+      )
     }
 
     // Before alpha validation, this decoded a 64x64 alpha item behind a 64x1 primary item.
     await assertRejectsWithCode(
       pool.prepare(tallerAlpha).limitInputPixels(64).png().toBuffer(),
-      'ERR_UNSUPPORTED_FORMAT',
+      'ERR_UNSUPPORTED_INPUT_FORMAT',
     )
   })
 
@@ -336,7 +339,10 @@ describe('limits', () => {
     // sharp (like most encoders) writes JPEG-compressed TIFFs as YCbCr, which `image` doesn't
     // support.
     const input = await fromRaw(pattern(64, 64)).tiff({ compression: 'jpeg' }).toBuffer()
-    await assertRejectsWithCode(pool.prepare(input).png().toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
+    await assertRejectsWithCode(
+      pool.prepare(input).png().toBuffer(),
+      'ERR_UNSUPPORTED_INPUT_FORMAT',
+    )
   })
 
   test('other formats that image-rs can detect are rejected', async () => {
@@ -378,11 +384,11 @@ describe('limits', () => {
     for (const [name, input] of Object.entries(inputs)) {
       await assert.rejects(pool.prepare(input).toBuffer(), (error: unknown) => {
         assert.ok(error instanceof SafeImageOptimizationError, `${name}: ${String(error)}`)
-        assert.equal(error.code, 'ERR_UNSUPPORTED_FORMAT', `${name}: ${error.message}`)
+        assert.equal(error.code, 'ERR_UNSUPPORTED_INPUT_FORMAT', `${name}: ${error.message}`)
         assert.match(error.message, /input is not a JPEG/, name)
         return true
       })
-      await assertRejectsWithCode(pool.prepare(input).metadata(), 'ERR_UNSUPPORTED_FORMAT')
+      await assertRejectsWithCode(pool.prepare(input).metadata(), 'ERR_UNSUPPORTED_INPUT_FORMAT')
     }
   })
 
@@ -390,7 +396,7 @@ describe('limits', () => {
     const html = Buffer.from('<!doctype html><html></html>')
     const heif = Buffer.from('000000186674797068656963000000006d696631', 'hex')
     for (const input of [html, heif, Buffer.alloc(0), Buffer.from('RIFF')]) {
-      await assertRejectsWithCode(pool.prepare(input).toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
+      await assertRejectsWithCode(pool.prepare(input).toBuffer(), 'ERR_UNSUPPORTED_INPUT_FORMAT')
     }
   })
 })
@@ -421,7 +427,11 @@ describe('malformed input never crashes or panics', () => {
         <image width="32" height="24" href="data:image/png;base64,${(await fromRaw(pattern(8, 6)).png().toBuffer()).toString('base64')}"/>
       </svg>`),
   }
-  const allowed = new Set(['ERR_DECODE_FAILED', 'ERR_LIMIT_EXCEEDED', 'ERR_UNSUPPORTED_FORMAT'])
+  const allowed = new Set([
+    'ERR_DECODE_FAILED',
+    'ERR_LIMIT_EXCEEDED',
+    'ERR_UNSUPPORTED_INPUT_FORMAT',
+  ])
 
   for (const [name, make] of Object.entries(fixtures)) {
     test(name, async () => {

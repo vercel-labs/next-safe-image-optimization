@@ -1,0 +1,11 @@
+[package]
+name = "nsio-libavif-sys"
+version.workspace = true
+edition.workspace = true
+# The bindings are generated from libavif's header (see LICENSE).
+license = "BSD-2-Clause"
+publish.workspace = true
+
+# Only where there's a dynamic loader (see `lib.rs`).
+[target.'cfg(any(unix, windows))'.dependencies]
+libloading = { version = "0.9.0", default-features = false, features = ["std"] }

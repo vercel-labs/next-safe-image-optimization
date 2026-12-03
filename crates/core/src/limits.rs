@@ -56,7 +56,7 @@ impl Limits {
     pub fn check_format(&self, format: InputFormat) -> Result<()> {
         if !self.input_formats.contains(&format) {
             let allowed: Vec<_> = self.input_formats.iter().map(|f| f.name()).collect();
-            return Err(Error::UnsupportedFormat(format!(
+            return Err(Error::UnsupportedInputFormat(format!(
                 "input is {}, which is not one of the allowed input formats ({})",
                 format.name(),
                 allowed.join(", ")

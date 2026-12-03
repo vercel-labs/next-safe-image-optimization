@@ -1,0 +1,345 @@
+//! Encoding with the loaded libavif. Without a dynamic loader (wasm), there's never an `Avif`, so
+//! only the types are here.
+
+use std::error::Error;
+use std::fmt;
+
+use crate::Avif;
+
+/// The channels of each pixel, 8 bits each, with rows tightly packed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Gray,
+    GrayAlpha,
+    Rgb,
+    Rgba,
+}
+
+impl Layout {
+    pub fn channels(self) -> usize {
+        match self {
+            Layout::Gray => 1,
+            Layout::GrayAlpha => 2,
+            Layout::Rgb => 3,
+            Layout::Rgba => 4,
+        }
+    }
+
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    fn has_alpha(self) -> bool {
+        matches!(self, Layout::GrayAlpha | Layout::Rgba)
+    }
+}
+
+/// sRGB pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Image<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub layout: Layout,
+    pub pixels: &'a [u8],
+}
+
+/// Gray images are always 4:0:0, and lossless ones 4:4:4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subsampling {
+    Yuv420,
+    Yuv444,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// 0 (worst) to 100 (best). Also used for alpha.
+    pub quality: u8,
+    /// 0 (fastest) to 9 (slowest), like libvips'. libaom's speed is `9 - effort`.
+    pub effort: u8,
+    pub subsampling: Subsampling,
+    /// Ignores `quality` and `subsampling`, and stores RGB without converting it to YUV (identity
+    /// matrix coefficients).
+    pub lossless: bool,
+}
+
+#[derive(Debug)]
+pub struct EncodeError(String);
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "libavif: {}", self.0)
+    }
+}
+
+impl Error for EncodeError {}
+
+#[cfg(not(any(unix, windows)))]
+impl Avif {
+    pub fn encode(&self, _image: &Image, _options: &Options) -> Result<Vec<u8>, EncodeError> {
+        unreachable!("libavif can't be loaded on this platform")
+    }
+}
+
+#[cfg(any(unix, windows))]
+mod native {
+    use std::ffi::CStr;
+    use std::mem::MaybeUninit;
+    use std::ptr;
+
+    use nsio_libavif_sys::{self as sys, LibAvif};
+
+    use super::*;
+
+    struct ImageGuard<'a>(*mut sys::avifImage, &'a LibAvif);
+
+    impl Drop for ImageGuard<'_> {
+        fn drop(&mut self) {
+            // SAFETY: from `avifImageCreate`, not null, destroyed once.
+            unsafe { self.1.avifImageDestroy(self.0) }
+        }
+    }
+
+    struct EncoderGuard<'a>(*mut sys::avifEncoder, &'a LibAvif);
+
+    impl Drop for EncoderGuard<'_> {
+        fn drop(&mut self) {
+            // SAFETY: from `avifEncoderCreate`, not null, destroyed once.
+            unsafe { self.1.avifEncoderDestroy(self.0) }
+        }
+    }
+
+    /// `avifRGBImage` is the only struct we allocate, and `avifRGBImageSetDefaults` writes all of it.
+    /// Its layout is the same in every 1.x release so far, but the padding makes sure a newer library
+    /// that adds fields can't write past it.
+    #[repr(C)]
+    struct PaddedRgbImage {
+        rgb: sys::avifRGBImage,
+        _reserved: [u8; 256],
+    }
+
+    fn result(lib: &LibAvif, what: &str, result: sys::avifResult) -> Result<(), EncodeError> {
+        if result == sys::AVIF_RESULT_OK {
+            return Ok(());
+        }
+        // SAFETY: returns a static string for any value.
+        let message = unsafe { CStr::from_ptr(lib.avifResultToString(result)) };
+        Err(EncodeError(format!(
+            "{what}: {}",
+            message.to_string_lossy()
+        )))
+    }
+
+    /// Copies one channel of `image` into a plane with `row_bytes` per row.
+    ///
+    /// # Safety
+    ///
+    /// `plane` must have `row_bytes * image.height` writable bytes, and `row_bytes` must be at least
+    /// `image.width`.
+    unsafe fn copy_channel(image: &Image, channel: usize, plane: *mut u8, row_bytes: u32) {
+        let channels = image.layout.channels();
+        let width = image.width as usize;
+        let rows = image.pixels.chunks_exact(width * channels);
+        for (y, row) in rows.enumerate() {
+            // SAFETY: the caller guarantees the plane's size.
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(plane.add(y * row_bytes as usize), width) };
+            for (dst, pixel) in dst.iter_mut().zip(row.chunks_exact(channels)) {
+                *dst = pixel[channel];
+            }
+        }
+    }
+
+    impl Avif {
+        /// Encodes a still image with libaom, on the calling thread.
+        pub fn encode(&self, image: &Image, options: &Options) -> Result<Vec<u8>, EncodeError> {
+            let expected = (image.width as usize)
+                .checked_mul(image.height as usize)
+                .and_then(|pixels| pixels.checked_mul(image.layout.channels()));
+            if image.width == 0 || image.height == 0 || expected != Some(image.pixels.len()) {
+                return Err(EncodeError("invalid image dimensions".into()));
+            }
+            let lib = &self.lib;
+            let gray = matches!(image.layout, Layout::Gray | Layout::GrayAlpha);
+            let yuv_format = if gray {
+                sys::AVIF_PIXEL_FORMAT_YUV400
+            } else if options.lossless || options.subsampling == Subsampling::Yuv444 {
+                sys::AVIF_PIXEL_FORMAT_YUV444
+            } else {
+                sys::AVIF_PIXEL_FORMAT_YUV420
+            };
+
+            // SAFETY: returns a new image, or null.
+            let avif_image =
+                unsafe { lib.avifImageCreate(image.width, image.height, 8, yuv_format) };
+            // Before the guard: `avifImageDestroy` dereferences null.
+            if avif_image.is_null() {
+                return Err(EncodeError("out of memory".into()));
+            }
+            let avif_image = ImageGuard(avif_image, lib);
+            // SAFETY: a valid image, whose fields are in every 1.x release.
+            unsafe {
+                let img = &mut *avif_image.0;
+                img.yuvRange = sys::AVIF_RANGE_FULL;
+                // Untagged sRGB, like every other output format, as CICP (an `nclx` box).
+                img.colorPrimaries = sys::AVIF_COLOR_PRIMARIES_BT709 as u16;
+                img.transferCharacteristics = sys::AVIF_TRANSFER_CHARACTERISTICS_SRGB as u16;
+                // Gray images only have a Y plane, which is the gray value with any matrix (at full
+                // range).
+                img.matrixCoefficients = if options.lossless && !gray {
+                    sys::AVIF_MATRIX_COEFFICIENTS_IDENTITY as u16
+                } else {
+                    sys::AVIF_MATRIX_COEFFICIENTS_BT601 as u16
+                };
+            }
+
+            if gray {
+                let planes = if image.layout.has_alpha() {
+                    sys::AVIF_PLANES_YUV | sys::AVIF_PLANES_A
+                } else {
+                    sys::AVIF_PLANES_YUV
+                };
+                // SAFETY: a valid image.
+                result(lib, "allocating planes", unsafe {
+                    lib.avifImageAllocatePlanes(avif_image.0, planes)
+                })?;
+                // SAFETY: the planes were just allocated for this image's size, at 8 bits.
+                unsafe {
+                    let img = &*avif_image.0;
+                    copy_channel(image, 0, img.yuvPlanes[0], img.yuvRowBytes[0]);
+                    if image.layout.has_alpha() {
+                        copy_channel(image, 1, img.alphaPlane, img.alphaRowBytes);
+                    }
+                }
+            } else {
+                let mut rgb = MaybeUninit::<PaddedRgbImage>::zeroed();
+                // SAFETY: zeroed is a valid `avifRGBImage` (integers and a null pointer), and
+                // `avifRGBImageSetDefaults` sets it from the image.
+                let mut rgb = unsafe {
+                    lib.avifRGBImageSetDefaults(&raw mut (*rgb.as_mut_ptr()).rgb, avif_image.0);
+                    rgb.assume_init()
+                };
+                rgb.rgb.format = if image.layout.has_alpha() {
+                    sys::AVIF_RGB_FORMAT_RGBA
+                } else {
+                    sys::AVIF_RGB_FORMAT_RGB
+                };
+                // Only read: `avifImageRGBToYUV` takes a const `avifRGBImage`.
+                rgb.rgb.pixels = image.pixels.as_ptr().cast_mut();
+                rgb.rgb.rowBytes = image.width * image.layout.channels() as u32;
+                // SAFETY: `pixels` has `rowBytes * height` bytes in the format it describes.
+                result(lib, "converting to YUV", unsafe {
+                    lib.avifImageRGBToYUV(avif_image.0, &rgb.rgb)
+                })?;
+            }
+
+            // SAFETY: returns a new encoder, or null.
+            let encoder = unsafe { lib.avifEncoderCreate() };
+            // Before the guard: `avifEncoderDestroy` dereferences null.
+            if encoder.is_null() {
+                return Err(EncodeError("out of memory".into()));
+            }
+            let encoder = EncoderGuard(encoder, lib);
+            let quality = if options.lossless {
+                sys::AVIF_QUALITY_LOSSLESS as i32
+            } else {
+                i32::from(options.quality.min(100))
+            };
+            // SAFETY: a valid encoder, whose fields are in every 1.x release.
+            unsafe {
+                let enc = &mut *encoder.0;
+                enc.codecChoice = sys::AVIF_CODEC_CHOICE_AOM;
+                // The worker is single-threaded (and its sandbox doesn't allow starting threads).
+                enc.maxThreads = 1;
+                enc.speed = 9 - i32::from(options.effort.min(9));
+                enc.quality = quality;
+                enc.qualityAlpha = quality;
+            }
+
+            let mut output = sys::avifRWData {
+                data: ptr::null_mut(),
+                size: 0,
+            };
+            // SAFETY: a valid encoder and image, and an empty output.
+            let written = unsafe { lib.avifEncoderWrite(encoder.0, avif_image.0, &mut output) };
+            if written != sys::AVIF_RESULT_OK {
+                // SAFETY: a null-terminated buffer in the encoder, in every 1.x release.
+                let detail = unsafe { CStr::from_ptr((*encoder.0).diag.error.as_ptr()) };
+                let detail = detail.to_string_lossy();
+                // SAFETY: freeing an empty (or partial) output is allowed.
+                unsafe { lib.avifRWDataFree(&mut output) };
+                let err = result(lib, "encoding", written).unwrap_err();
+                return Err(if detail.is_empty() {
+                    err
+                } else {
+                    EncodeError(format!("{} ({detail})", err.0))
+                });
+            }
+            // SAFETY: on success, `output` has `size` bytes, which libavif allocated, and frees here.
+            let data = unsafe {
+                let data = std::slice::from_raw_parts(output.data, output.size).to_vec();
+                lib.avifRWDataFree(&mut output);
+                data
+            };
+            Ok(data)
+        }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::*;
+    use crate::status;
+
+    /// Skips (returns `None`) if libavif isn't installed.
+    fn avif() -> Option<&'static Avif> {
+        match status() {
+            Ok(avif) => Some(avif),
+            Err(err) => {
+                eprintln!("skipping: {err}");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn encodes_every_layout() {
+        let Some(avif) = avif() else { return };
+        for layout in [Layout::Gray, Layout::GrayAlpha, Layout::Rgb, Layout::Rgba] {
+            for lossless in [false, true] {
+                let (width, height) = (17, 9);
+                let pixels: Vec<u8> = (0..width * height * layout.channels() as u32)
+                    .map(|i| (i * 7) as u8)
+                    .collect();
+                let image = Image {
+                    width,
+                    height,
+                    layout,
+                    pixels: &pixels,
+                };
+                let options = Options {
+                    quality: 50,
+                    effort: 9,
+                    subsampling: Subsampling::Yuv420,
+                    lossless,
+                };
+                let data = avif.encode(&image, &options).unwrap();
+                assert_eq!(&data[4..12], b"ftypavif", "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_mismatched_buffers() {
+        let Some(avif) = avif() else { return };
+        let image = Image {
+            width: 2,
+            height: 2,
+            layout: Layout::Rgb,
+            pixels: &[0; 11],
+        };
+        let options = Options {
+            quality: 50,
+            effort: 4,
+            subsampling: Subsampling::Yuv444,
+            lossless: false,
+        };
+        assert!(avif.encode(&image, &options).is_err());
+    }
+}

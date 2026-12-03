@@ -79,7 +79,7 @@ impl InputFormat {
             Some(ImageFormat::Tiff) => InputFormat::Tiff,
             Some(ImageFormat::Avif) => InputFormat::Avif,
             _ => {
-                return Err(Error::UnsupportedFormat(
+                return Err(Error::UnsupportedInputFormat(
                     "input is not a JPEG, PNG, WebP, GIF, TIFF, AVIF, or SVG image".into(),
                 ));
             }
@@ -297,7 +297,7 @@ mod tests {
         ] {
             assert!(matches!(
                 detect(unsupported),
-                Err(Error::UnsupportedFormat(_))
+                Err(Error::UnsupportedInputFormat(_))
             ));
         }
     }

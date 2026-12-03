@@ -65,14 +65,13 @@ Prefer GitHub-provided (`actions/*`) and Vercel-owned actions. For third-party a
   env:
     TITLE: ${{ github.event.pull_request.title }}
   run: |
-    set -euo pipefail
     case "$TITLE" in
       octocat*) echo "starts with octocat" ;;
       *) exit 1 ;;
     esac
 ```
 
-- Start multi-line `run:` blocks with `set -euo pipefail`.
+- Every workflow sets `defaults.run.shell: bash --noprofile --norc -euo pipefail {0}` at the top level, so `run:` steps don't need `set -euo pipefail` or `shell: bash` (including on Windows). Add it to new workflows. Don't set `defaults.run` in a job: the runner replaces the workflow's whole `defaults.run` with the job's ([`JobExtension.cs`](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobExtension.cs)), so a job that only sets `working-directory` loses the `shell`, even though GitHub's docs describe per-key precedence. Use paths relative to the repo root (or `pnpm --filter`) instead. Composite actions don't inherit it, so their steps still need `shell:` and `set -euo pipefail`.
 - Quote every `"$VAR"`.
 - Never `echo`/`printf` a secret. Use `::add-mask::` for dynamic secrets.
 - The same risk applies to `bash -c`, `sh -c`, and `child_process` invocations that build command strings.

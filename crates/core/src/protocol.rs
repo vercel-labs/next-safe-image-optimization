@@ -16,8 +16,9 @@
 //! response without it.
 //!
 //! Items marked `#[typeshare]` (here, and the request options in `request.rs`) are exported to
-//! `packages/nsio/protocol.generated.ts` by `pnpm generate`.
+//! `packages/nsio/protocol.generated.ts` by `pnpm generate:typeshare`.
 
+use nsio_avif_encode::LoadErrorReason;
 use serde::Serialize;
 use typeshare_annotation::typeshare;
 
@@ -64,6 +65,7 @@ pub const DECODED_FRAME: [u8; LENGTH_PREFIX] = [0; LENGTH_PREFIX];
 enum Response {
     Transform(TransformResponse),
     Metadata(MetadataResponse),
+    Capabilities(CapabilitiesResponse),
     Error(ErrorResponse),
 }
 
@@ -90,6 +92,89 @@ struct MetadataResponse {
     has_profile: bool,
 }
 
+/// Only AVIF output varies: every worker supports the other formats.
+#[typeshare]
+#[derive(Serialize)]
+struct CapabilitiesResponse {
+    avif: AvifSupport,
+}
+
+/// Either `reason` and `message` (unsupported), or the rest (supported).
+#[typeshare]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AvifSupport {
+    supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<AvifUnsupportedReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    /// libavif's version, like `1.2.1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// libavif's codecs and their versions, like `aom [enc/dec]:3.12.1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codecs: Option<String>,
+    /// The name or path that libavif was loaded from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library: Option<String>,
+}
+
+/// A serde-serializable version of [`nsio_avif_encode::LoadErrorReason`].
+#[typeshare]
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AvifUnsupportedReason {
+    /// The `disableLibAvif` pool option, or `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF`.
+    Disabled,
+    /// The wasm backend, or the static musl worker, can't load libraries.
+    UnsupportedPlatform,
+    NotFound,
+    /// A function is missing, so the library isn't libavif 1.x.
+    MissingSymbol,
+    /// Not libavif 1.x.
+    UnsupportedVersion,
+    /// libavif was built without libaom, the only AV1 encoder that runs in the worker's sandbox.
+    NoAomEncoder,
+}
+
+impl From<LoadErrorReason> for AvifUnsupportedReason {
+    fn from(reason: LoadErrorReason) -> Self {
+        match reason {
+            LoadErrorReason::Disabled => Self::Disabled,
+            LoadErrorReason::UnsupportedPlatform => Self::UnsupportedPlatform,
+            LoadErrorReason::NotFound => Self::NotFound,
+            LoadErrorReason::MissingSymbol => Self::MissingSymbol,
+            LoadErrorReason::UnsupportedVersion => Self::UnsupportedVersion,
+            LoadErrorReason::NoAomEncoder => Self::NoAomEncoder,
+        }
+    }
+}
+
+fn avif_support() -> AvifSupport {
+    match nsio_avif_encode::status() {
+        Ok(avif) => {
+            let info = avif.info();
+            AvifSupport {
+                supported: true,
+                reason: None,
+                message: None,
+                version: Some(truncate(info.version.clone())),
+                codecs: Some(truncate(info.codecs.clone())),
+                library: Some(truncate(info.library.clone())),
+            }
+        }
+        Err(err) => AvifSupport {
+            supported: false,
+            reason: Some(err.reason.into()),
+            message: Some(truncate(err.message.clone())),
+            version: None,
+            codecs: None,
+            library: None,
+        },
+    }
+}
+
 #[typeshare]
 #[derive(Serialize)]
 struct ErrorResponse {
@@ -112,13 +197,9 @@ pub fn handle(request: Vec<u8>, on_decoded: impl FnOnce()) -> Frame {
     // The next request's input is read before its limit is known.
     set_memory_limit(usize::MAX);
     let (response, data) = result.unwrap_or_else(|err| {
-        let mut message = err.to_string();
-        if let Some((end, _)) = message.char_indices().nth(MAX_MESSAGE_CHARS) {
-            message.truncate(end);
-        }
         let response = Response::Error(ErrorResponse {
             code: err.code(),
-            message,
+            message: truncate(err.to_string()),
         });
         (response, Vec::new())
     });
@@ -129,6 +210,14 @@ pub fn handle(request: Vec<u8>, on_decoded: impl FnOnce()) -> Frame {
     head[..LENGTH_PREFIX].copy_from_slice(&len.to_le_bytes());
     head[LENGTH_PREFIX..][..JSON_LENGTH].copy_from_slice(&json_len.to_le_bytes());
     Frame { head, data }
+}
+
+/// To `MAX_MESSAGE_CHARS`.
+fn truncate(mut message: String) -> String {
+    if let Some((end, _)) = message.char_indices().nth(MAX_MESSAGE_CHARS) {
+        message.truncate(end);
+    }
+    message
 }
 
 fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec<u8>)> {
@@ -165,6 +254,12 @@ fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec
                 has_alpha: header.has_alpha,
                 orientation: header.orientation.to_exif(),
                 has_profile: header.icc_profile.is_some(),
+            });
+            (response, Vec::new())
+        }
+        Request::Capabilities(_) => {
+            let response = Response::Capabilities(CapabilitiesResponse {
+                avif: avif_support(),
             });
             (response, Vec::new())
         }
@@ -232,6 +327,50 @@ mod tests {
     }
 
     #[test]
+    fn capabilities() {
+        let request = request(b"", r#"{"capabilities":{}}"#);
+        let (response, data) = split(handle(request, || panic!("nothing to decode")));
+        assert_eq!(response["type"], "capabilities");
+        let avif = &response["meta"]["avif"];
+        match nsio_avif_encode::status() {
+            Ok(_) => {
+                assert_eq!(avif["supported"], true);
+                assert!(avif["version"].as_str().unwrap().starts_with("1."));
+            }
+            Err(_) => {
+                assert_eq!(avif["supported"], false);
+                assert!(avif["reason"].is_string());
+                assert!(avif["message"].is_string());
+            }
+        }
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn avif_output() {
+        let mut png = Vec::new();
+        {
+            let mut encoder = ::png::Encoder::new(&mut png, 3, 2);
+            encoder.set_color(::png::ColorType::Rgba);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[128; 24]).unwrap();
+        }
+        let transform = request(&png, r#"{"transform":{"format":"avif"}}"#);
+        let (response, data) = split(handle(transform, || {}));
+        match nsio_avif_encode::status() {
+            Ok(_) => {
+                let meta = json!({"format": "avif", "width": 3, "height": 2, "channels": 4});
+                assert_eq!(response, json!({"type": "transform", "meta": meta}));
+                assert_eq!(&data[4..12], b"ftypavif");
+            }
+            Err(_) => {
+                assert_eq!(response["meta"]["code"], "ERR_UNSUPPORTED_OUTPUT_FORMAT");
+                assert!(data.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn errors() {
         for (request, code) in [
             (Vec::new(), "ERR_INTERNAL"),
@@ -239,11 +378,11 @@ mod tests {
             (request(b"not an image", "{}"), "ERR_INVALID_OPTIONS"),
             (
                 request(b"not an image", r#"{"metadata":{}}"#),
-                "ERR_UNSUPPORTED_FORMAT",
+                "ERR_UNSUPPORTED_INPUT_FORMAT",
             ),
             (
                 request(b"not an image", r#"{"transform":{}}"#),
-                "ERR_UNSUPPORTED_FORMAT",
+                "ERR_UNSUPPORTED_INPUT_FORMAT",
             ),
         ] {
             let (response, data) = split(handle(request, || panic!("nothing was decoded")));

@@ -95,7 +95,7 @@ describe('output format defaults to the input format', () => {
     test(`${name} has no default output format`, async () => {
       await assertRejectsWithCode(
         pool.prepare(await inputs[name]()).toBuffer(),
-        'ERR_UNSUPPORTED_FORMAT',
+        'ERR_UNSUPPORTED_OUTPUT_FORMAT',
       )
     })
   }
@@ -244,7 +244,7 @@ describe('svg', () => {
     const input = gzipSync(
       Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'),
     )
-    await assertRejectsWithCode(svg(input).png().toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
+    await assertRejectsWithCode(svg(input).png().toBuffer(), 'ERR_UNSUPPORTED_INPUT_FORMAT')
   })
 
   test('limitInputPixels applies to the rendered size', async () => {

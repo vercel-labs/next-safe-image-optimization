@@ -1,6 +1,7 @@
 //! Encoders. Encoders only ever see pixel buffers that we produced, so they aren't sandboxed.
 //! Metadata (EXIF, ICC, etc.) is never written: output is always untagged sRGB.
 
+mod avif;
 mod gif;
 mod jpeg;
 mod png;
@@ -10,6 +11,7 @@ use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use typeshare_annotation::typeshare;
 
+pub use self::avif::AvifSpec;
 pub use self::gif::GifSpec;
 pub use self::jpeg::JpegSpec;
 pub use self::png::PngSpec;
@@ -25,6 +27,8 @@ pub enum OutputFormat {
     Png,
     Webp,
     Gif,
+    /// Only if the worker can load the system's libavif (see `Pool.outputFormats()`).
+    Avif,
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +37,7 @@ pub enum OutputSpec {
     Png(PngSpec),
     Webp(WebpSpec),
     Gif(GifSpec),
+    Avif(AvifSpec),
 }
 
 impl OutputSpec {
@@ -42,6 +47,7 @@ impl OutputSpec {
             OutputSpec::Png(_) => OutputFormat::Png,
             OutputSpec::Webp(_) => OutputFormat::Webp,
             OutputSpec::Gif(_) => OutputFormat::Gif,
+            OutputSpec::Avif(_) => OutputFormat::Avif,
         }
     }
 }
@@ -53,12 +59,15 @@ pub struct Encoded {
     pub channels: u8,
 }
 
-/// Roughly how many bytes per pixel the C encoders (libwebp and mozjpeg) allocate, on top of the
-/// image itself and their output. They allocate with `malloc`, so the worker's allocator doesn't
-/// count it, and `limitProcessMemoryBytes` isn't enforced everywhere. The other encoders are Rust, so
-/// the allocator limits them. Measured with peak RSS on noisy 16 MP images, rounded up.
-fn c_encoder_bytes_per_pixel(img: &DynamicImage, spec: &OutputSpec) -> u64 {
-    match spec {
+/// Roughly how many bytes the C encoders (libwebp, mozjpeg, and libavif with libaom) allocate, on top
+/// of the image itself and their output. They allocate with `malloc`, so the worker's allocator
+/// doesn't count it, and `limitProcessMemoryBytes` isn't enforced everywhere. The other encoders
+/// are Rust, so the allocator limits them. Measured with peak RSS on noisy images (16 MP for libwebp
+/// and mozjpeg, rounded up).
+fn c_encoder_bytes(img: &DynamicImage, spec: &OutputSpec) -> u64 {
+    let (width, height) = (u64::from(img.width()), u64::from(img.height()));
+    let gray = matches!(img.color(), image::ColorType::L8 | image::ColorType::La8);
+    let bytes_per_pixel = match spec {
         // Its ARGB copy, plus YUV planes for lossy. Lossless needs hash chains and backward
         // references. Lossy alpha is compressed losslessly, with more memory at higher efforts.
         OutputSpec::Webp(spec) if spec.lossless || spec.near_lossless => 42,
@@ -73,25 +82,46 @@ fn c_encoder_bytes_per_pixel(img: &DynamicImage, spec: &OutputSpec) -> u64 {
         // Trellis quantization keeps the whole image's DCT coefficients. Scan optimization also
         // buffers each candidate scan, which grows with quality.
         OutputSpec::Jpeg(spec) if spec.mozjpeg => {
-            if matches!(img.color(), image::ColorType::L8 | image::ColorType::La8) {
+            if gray {
                 12
             } else {
                 16
             }
         }
+        // libavif's YUV planes, its copy of the output, and libaom's frame buffers, which have
+        // borders: a 65536x1 image needs about as much as 65536x64, and a 64x64 one 5 MiB. Alpha
+        // (a second, monochrome AV1 image) adds little, and so does effort. libaom needs fewer
+        // bytes per pixel as images grow, so this is up to 15% low around 4 MP, and 15% (4:4:4) to
+        // 35% high at 16 MP.
+        OutputSpec::Avif(spec) => {
+            let bytes_per_pixel = if !gray && (spec.lossless || !spec.subsample) {
+                36
+            } else {
+                24
+            };
+            return (width + AVIF_BORDER)
+                .saturating_mul(height + AVIF_BORDER)
+                .saturating_mul(bytes_per_pixel)
+                .saturating_add(AVIF_FIXED_BYTES);
+        }
         _ => 0,
-    }
+    };
+    (width * height).saturating_mul(bytes_per_pixel)
 }
+
+/// What fits the measurements, not libaom's actual borders, which depend on its version.
+const AVIF_BORDER: u64 = 128;
+const AVIF_FIXED_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn encode(img: DynamicImage, spec: &OutputSpec, limits: &Limits) -> Result<Encoded> {
     let (width, height) = (img.width(), img.height());
-    let pixels = u64::from(width) * u64::from(height);
-    limits.check_alloc(pixels.saturating_mul(c_encoder_bytes_per_pixel(&img, spec)))?;
+    limits.check_alloc(c_encoder_bytes(&img, spec))?;
     let (data, channels) = match spec {
         OutputSpec::Jpeg(spec) => jpeg::encode(img, spec)?,
         OutputSpec::Png(spec) => png::encode(&img, spec)?,
         OutputSpec::Webp(spec) => webp::encode(img, spec)?,
         OutputSpec::Gif(spec) => gif::encode(img, spec)?,
+        OutputSpec::Avif(spec) => avif::encode(img, spec)?,
     };
     Ok(Encoded {
         data,

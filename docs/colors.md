@@ -34,7 +34,7 @@ Output is always 8 bits per channel. We do not currently use or preserve PNG pal
 CICP (ITU-T H.273) tags describe a color space with code points (primaries, transfer function, matrix, and range) instead of an embedded ICC profile.
 
 - **Color primaries and transfer functions are ignored** in both AVIF (`nclx`) and PNG (`cICP`, as well as `gAMA`, `cHRM`, and `sRGB` chunks).
-- **AVIF YUV conversion** uses the AV1 header's matrix coefficients and range. Standard matrices (BT.601, BT.470BG, BT.709, FCC, SMPTE 240, BT.2020, YCgCo, and identity RGB) are supported; chroma-derived, SMPTE 2085, and ICtCp matrices are rejected with `ERR_UNSUPPORTED_FORMAT`.
+- **AVIF YUV conversion** uses the AV1 header's matrix coefficients and range. Standard matrices (BT.601, BT.470BG, BT.709, FCC, SMPTE 240, BT.2020, YCgCo, and identity RGB) are supported; chroma-derived, SMPTE 2085, and ICtCp matrices are rejected with `ERR_UNSUPPORTED_INPUT_FORMAT`.
 - **PNG** Third Edition [adds support for CICP](https://www.w3.org/TR/png-3/#cICP-chunk), but it is not currently supported. Most PNG files do not use CICP.
 
 ## CMYK (JPEG and TIFF)

@@ -22,7 +22,8 @@
     "lint:js:fix": "oxlint --fix",
     "format:js": "oxfmt --check",
     "format:js:fix": "oxfmt",
-    "generate": "typeshare crates/core --lang=typescript --output-file=packages/nsio/protocol.generated.ts",
+    "generate:typeshare": "typeshare crates/core --lang=typescript --output-file=packages/nsio/protocol.generated.ts",
+    "generate:libavif-sys": "node scripts/generate-libavif-sys.mjs",
     "set-version": "node scripts/set-version.mjs"
   },
   "devDependencies": {

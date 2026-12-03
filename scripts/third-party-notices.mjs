@@ -38,7 +38,7 @@ function crateNotices() {
   return about.stdout
 }
 
-/** Licenses of components that aren't crates, from `scripts/licenses/`. */
+/** Licenses of components that aren't crates, from `scripts/licenses/` (or `path`). */
 function componentNotices(target) {
   const components = [
     {
@@ -47,6 +47,15 @@ function componentNotices(target) {
       file: 'rust.txt',
     },
   ]
+  if (!target.startsWith('wasm32-')) {
+    // crates/libavif-sys is generated from libavif's header, but it's private, so cargo-about
+    // ignores it.
+    components.push({
+      title: 'libavif headers, in nsio-libavif-sys (https://github.com/AOMediaCodec/libavif)',
+      license: 'BSD-2-Clause',
+      path: join(root, 'crates', 'libavif-sys', 'LICENSE'),
+    })
+  }
   if (target.endsWith('-musl')) {
     components.push({
       title: 'musl libc (https://musl.libc.org)',
@@ -70,8 +79,8 @@ function componentNotices(target) {
     })
   }
   return components
-    .map(({ title, license, file }) => {
-      const text = readFileSync(join(import.meta.dirname, 'licenses', file), 'utf8').trim()
+    .map(({ title, license, file, path = join(import.meta.dirname, 'licenses', file) }) => {
+      const text = readFileSync(path, 'utf8').trim()
       return `\n${RULE}\n${title}\nLicense: ${license}\n${'-'.repeat(80)}\n\n${text}\n`
     })
     .join('')

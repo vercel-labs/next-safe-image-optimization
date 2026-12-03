@@ -47,7 +47,7 @@ const meta = await defaultPool().prepare(input).timeoutMs(5_000).metadata()
 ## Supported formats
 
 - **Input formats:** JPEG, PNG, WebP, GIF, TIFF, AVIF, and SVG (disabled by default).
-- **Output formats:** JPEG, PNG, WebP, and GIF. Output is always 8-bit sRGB with metadata stripped.
+- **Output formats:** JPEG, PNG, WebP, GIF, and AVIF ([requires libavif](docs/avif.md)). Output is always 8-bit sRGB with metadata stripped.
 
 Images must be passed into `.prepare()` as an in-memory `Buffer`, `ArrayBufferView`, `ArrayBuffer`, or `SharedArrayBuffer`.
 
@@ -137,6 +137,17 @@ Encodes as a single-frame GIF.
 
 - **`effort`**: CPU effort for color quantization, `1` (fastest) to `10` (slowest). Default: `7`.
 
+### `.avif([options])`
+
+Encodes as 8-bit AVIF using the system's [libavif] with libaom. If libavif can't be loaded, this rejects with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see [AVIF output](docs/avif.md) and [`pool.outputFormats()`](#pooloutputformats)).
+
+- **`quality`**: Compression quality, `1`–`100`. Default: `50`.
+- **`lossless`**: Use lossless compression (ignores `quality` and `chromaSubsampling`). Default: `false`.
+- **`effort`**: CPU effort, `0` (fastest) to `9` (slowest). Default: `4`.
+- **`chromaSubsampling`**: `'4:4:4'` or `'4:2:0'`. Grayscale images are always 4:0:0. Default: `'4:4:4'`.
+
+[libavif]: https://github.com/AOMediaCodec/libavif
+
 ## Restrictions and limits
 
 ### `.allowInputFormats(formats)`
@@ -166,7 +177,7 @@ Default: `268_402_689` (`0x3FFF * 0x3FFF`). `0` disables this limit (not recomme
 
 Applies a best-effort limit to the total memory (in bytes) a worker's memory allocator may use while processing a single image. Multiple images processed in parallel can exceed this limit.
 
-Enforcement happens using a global Rust allocator shim. C/C++ dependencies (`libwebp` and `mozjpeg`) do not use this allocator shim, so estimated values are used instead.
+Enforcement happens using a global Rust allocator shim. C/C++ dependencies (`libwebp`, `mozjpeg`, and `libavif`) do not use this allocator shim, so estimated values are used instead.
 
 On Linux or when using WASM, the pool's [`limitProcessMemoryBytes`](#worker-pools) option provides much stronger security guarantees.
 
@@ -253,6 +264,13 @@ const pool = new Pool({
    */
   forkServer: true,
   /**
+   * Never dynamically load libavif for AVIF encoding. A no-op when using WASM.
+   *
+   * This is equivalent to setting the `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF=1` environment
+   * variable.
+   */
+  disableLibAvif: false,
+  /**
    * The maximum memory usage of each worker in bytes, enforced by the OS or platform. This option
    * is only supported on Linux or when using WASM.
    *
@@ -290,6 +308,28 @@ async function encodeManyWithNewPool(inputImages) {
 
 [`await using` syntax]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/await_using
 
+### `pool.outputFormats()`
+
+Reports which output formats the pool supports. AVIF support depends on a system installation of `libavif` (see [AVIF output](docs/avif.md)).
+
+```js
+const formats = await defaultPool().outputFormats()
+// {
+//   jpeg: { supported: true },
+//   png: { supported: true },
+//   webp: { supported: true },
+//   gif: { supported: true },
+//   avif: {
+//     supported: true,
+//     library: { file: 'libavif.so.16', version: '1.2.1', codecs: 'aom [enc/dec]:3.12.1, ...' },
+//   },
+// }
+```
+
+When AVIF is unavailable, `avif` is `{ supported: false, reason, message }` (see [Checking availability](docs/avif.md#checking-availability)).
+
+This API is asynchronous because it queries a worker (starting one if needed), and rejects if the worker fails to start.
+
 ## Errors
 
 Most processing errors are handled as `SafeImageOptimizationError` with a stable `code` property:
@@ -315,7 +355,8 @@ There are a couple of cases where `SafeImageOptimizationError` is not used:
 
 ### Error codes
 
-- **`ERR_UNSUPPORTED_FORMAT`**: The input format is not in `.allowInputFormats()`, or the image uses format features that are unsupported (e.g. YCbCr or a tiled/grid AVIF).
+- **`ERR_UNSUPPORTED_INPUT_FORMAT`**: The input format is not in `.allowInputFormats()`, or the image uses format features that are unsupported (e.g. YCbCr or a tiled/grid AVIF).
+- **`ERR_UNSUPPORTED_OUTPUT_FORMAT`**: The output format isn't supported: AVIF when libavif couldn't be loaded (see [`pool.outputFormats()`](#pooloutputformats)).
 - **`ERR_ANIMATED`**: The input image is animated and `.animated('reject')` was set.
 - **`ERR_LIMIT_EXCEEDED`**: Processing exceeded `.limitInputPixels()`, `.limitAllocatorMemoryBytes()`, `.limitOutputBytes()`, or a format's maximum output dimensions.
 - **`ERR_DECODE_FAILED`**: The input image is malformed or could not be decoded.
@@ -335,6 +376,7 @@ There are a couple of cases where `SafeImageOptimizationError` is not used:
 - **[Differences from sharp](docs/sharp.md)** — API, operation, and format differences
 - **[Color handling](docs/colors.md)** — sRGB conversion, ICC profiles, bit depth, CMYK, and HDR
 - **[Platform support](docs/platforms.md)** — supported operating systems, CPU architectures, and comparison with sharp
+- **[AVIF output](docs/avif.md)** — installing libavif and configuration
 - **[WebAssembly backend](docs/wasm.md)** — using and building the WebAssembly worker backend
 - **[Benchmark](packages/bench/README.md)** — throughput against sharp, `@napi-rs/image`, and `Bun.Image`, and how to run it
 - **[Future work](docs/future-work.md)** — planned improvements
@@ -354,7 +396,7 @@ pnpm quality:fix   # clippy's and oxlint's fixes, rustfmt, and oxfmt
 
 # Regenerate TypeScript protocol types after changing request options in crates/core
 # (requires `cargo install typeshare-cli --version 1.13.4 --locked`)
-pnpm generate
+pnpm generate:typeshare
 ```
 
 See [docs/wasm.md](docs/wasm.md) for instructions on building and testing the WebAssembly backend.

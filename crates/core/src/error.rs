@@ -7,7 +7,9 @@ use typeshare_annotation::typeshare;
 /// construct an `Error` with a stable `code` property.
 #[derive(Debug)]
 pub enum Error {
-    UnsupportedFormat(String),
+    UnsupportedInputFormat(String),
+    /// Like AVIF without libavif (see `encode/avif.rs`).
+    UnsupportedOutputFormat(String),
     /// An animated image, with `animated('reject')`.
     Animated(String),
     LimitExceeded(String),
@@ -25,8 +27,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[typeshare]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ErrorCode {
-    #[serde(rename = "ERR_UNSUPPORTED_FORMAT")]
-    UnsupportedFormat,
+    #[serde(rename = "ERR_UNSUPPORTED_INPUT_FORMAT")]
+    UnsupportedInputFormat,
+    #[serde(rename = "ERR_UNSUPPORTED_OUTPUT_FORMAT")]
+    UnsupportedOutputFormat,
     #[serde(rename = "ERR_LIMIT_EXCEEDED")]
     LimitExceeded,
     #[serde(rename = "ERR_DECODE_FAILED")]
@@ -46,7 +50,8 @@ pub enum ErrorCode {
 impl Error {
     pub fn code(&self) -> ErrorCode {
         match self {
-            Error::UnsupportedFormat(_) => ErrorCode::UnsupportedFormat,
+            Error::UnsupportedInputFormat(_) => ErrorCode::UnsupportedInputFormat,
+            Error::UnsupportedOutputFormat(_) => ErrorCode::UnsupportedOutputFormat,
             Error::Animated(_) => ErrorCode::Animated,
             Error::LimitExceeded(_) => ErrorCode::LimitExceeded,
             Error::Decode(_) => ErrorCode::DecodeFailed,
@@ -60,7 +65,8 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::UnsupportedFormat(msg) => write!(f, "Unsupported format: {msg}"),
+            Error::UnsupportedInputFormat(msg) => write!(f, "Unsupported input format: {msg}"),
+            Error::UnsupportedOutputFormat(msg) => write!(f, "Unsupported output format: {msg}"),
             Error::Animated(msg) => write!(f, "Animated images are not allowed: {msg}"),
             Error::LimitExceeded(msg) => write!(f, "Limit exceeded: {msg}"),
             Error::Decode(msg) => write!(f, "Failed to decode image: {msg}"),
@@ -79,7 +85,7 @@ impl From<image::ImageError> for Error {
         use image::ImageError as E;
         match err {
             E::Limits(err) => Error::LimitExceeded(err.to_string()),
-            E::Unsupported(err) => Error::UnsupportedFormat(err.to_string()),
+            E::Unsupported(err) => Error::UnsupportedInputFormat(err.to_string()),
             E::Encoding(err) => Error::Encode(err.to_string()),
             err @ (E::Decoding(_) | E::Parameter(_) | E::IoError(_)) => {
                 Error::Decode(err.to_string())

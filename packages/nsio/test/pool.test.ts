@@ -47,6 +47,7 @@ describe('pool', () => {
       new Pool({ idleTimeoutMs })
     }
     assert.throws(() => new Pool({ forkServer: 'yes' as never }), TypeError)
+    assert.throws(() => new Pool({ disableLibAvif: 1 as never }), TypeError)
     for (const replaceWorkerAfter of [-1, 1.5, NaN, '2']) {
       assert.throws(() => new Pool({ replaceWorkerAfter: replaceWorkerAfter as never }), TypeError)
     }

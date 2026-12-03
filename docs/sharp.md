@@ -16,7 +16,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 - **In-memory input only:** Input must be a `Buffer`, `Uint8Array` (or another `ArrayBufferView`), `ArrayBuffer`, or `SharedArrayBuffer`. File paths and streams are not supported.
 - **Strict option validation:** Unsupported or unknown options (such as `fit` or `progressive`) are rejected with a `TypeError` instead of being ignored. Most options are validated in the worker when `toBuffer()` or `metadata()` is called, so invalid options reject the returned promise rather than throwing synchronously.
 - **Timeouts:** Set timeouts in milliseconds with `timeoutMs(ms)` instead of sharp's `timeout({ seconds })`. `decodeTimeoutMs(ms)` adds a separate timeout for decoding, which sharp doesn't have.
-- **Errors:** Processing failures reject with a `SafeImageOptimizationError` that has a stable `code` property (such as `ERR_UNSUPPORTED_FORMAT`, `ERR_LIMIT_EXCEEDED`, or `ERR_TIMEOUT`). Invalid options are `TypeError`s with the code `ERR_INVALID_OPTIONS`.
+- **Errors:** Processing failures reject with a `SafeImageOptimizationError` that has a stable `code` property (such as `ERR_UNSUPPORTED_INPUT_FORMAT`, `ERR_LIMIT_EXCEEDED`, or `ERR_TIMEOUT`). Invalid options are `TypeError`s with the code `ERR_INVALID_OPTIONS`.
 - **`limitInputPixels`:** Applies to `metadata()` and to the target render size of SVGs, in addition to raster decoding. Like sharp, it does not apply to raster images embedded inside an SVG.
 - **Removing limits:** `0` removes any limit or timeout, like sharp's `limitInputPixels: 0` and `timeout({ seconds: 0 })`. `limitInputPixels` doesn't accept sharp's `false` (no limit) or `true` (the default).
 
@@ -28,8 +28,9 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 
 ## Formats
 
-- **Output format is required:** `toBuffer()` rejects with `ERR_INVALID_OPTIONS` unless an output format method (`jpeg()`, `png()`, `webp()`, or `gif()`) was called. sharp defaults to the input format. In TypeScript, a missing or second output format is also a type error (with or without `strict`), so use the pipeline that the format method returns.
-- **Unsupported formats:** HEIF input is not supported. AVIF, HEIF, and TIFF output are not supported.
+- **Output format is required:** `toBuffer()` rejects with `ERR_INVALID_OPTIONS` unless an output format method (`jpeg()`, `png()`, `webp()`, `gif()`, or `avif()`) was called. sharp defaults to the input format. In TypeScript, a missing or second output format is also a type error (with or without `strict`), so use the pipeline that the format method returns.
+- **Unsupported formats:** HEIF input is not supported. HEIF and TIFF output are not supported.
+- **AVIF output:** Requires `libavif` (built with `libaom`) installed on the system, unlike sharp, which bundles `libheif` and `libaom` (see [AVIF output](avif.md)). Supports `quality` (default `50`), `lossless` (`false`), `effort` (`4`), and `chromaSubsampling` (`'4:4:4'`), but not `bitdepth` (always 8-bit) or `tune`. Output is tagged as sRGB via CICP (`nclx`) rather than an ICC profile.
 - **Animated images:** Only the first frame of animated GIF, WebP, APNG, and AVIF images is decoded (`animated('first-frame')`, the default), and animated output is not supported. `animated('reject')` rejects animated inputs with `ERR_ANIMATED` before decoding.
 - **AVIF input:** Grid (tiled) AVIFs and AVIF image sequences are rejected. Orientation (`irot`, `imir`) and cropping (`clap`) properties in the AVIF container are ignored.
 - **SVG input:** SVG is rejected unless allowed explicitly with `allowInputFormats()`, because the pixel limit doesn't apply to raster images embedded in an SVG. SVGs are rendered with `resvg` instead of `librsvg`. Text elements are not rendered (no fonts are bundled; Next.js Open Graph images convert text to paths with Satori), `<image>` elements only load `data:` URLs, and compressed `.svgz` files are not supported.

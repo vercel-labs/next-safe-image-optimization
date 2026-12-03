@@ -157,23 +157,26 @@ describe('allowInputFormats', () => {
     for (const formats of [['jpeg'], ['jpeg', 'webp', 'svg']] as InputFormat[][]) {
       await assertRejectsWithCode(
         pool.prepare(input).allowInputFormats(formats).png().toBuffer(),
-        'ERR_UNSUPPORTED_FORMAT',
+        'ERR_UNSUPPORTED_INPUT_FORMAT',
       )
       await assertRejectsWithCode(
         pool.prepare(input).allowInputFormats(formats).metadata(),
-        'ERR_UNSUPPORTED_FORMAT',
+        'ERR_UNSUPPORTED_INPUT_FORMAT',
       )
     }
   })
 
   test('svg must be allowed explicitly', async () => {
     const input = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
-    await assertRejectsWithCode(pool.prepare(input).png().toBuffer(), 'ERR_UNSUPPORTED_FORMAT')
-    await assertRejectsWithCode(pool.prepare(input).metadata(), 'ERR_UNSUPPORTED_FORMAT')
+    await assertRejectsWithCode(
+      pool.prepare(input).png().toBuffer(),
+      'ERR_UNSUPPORTED_INPUT_FORMAT',
+    )
+    await assertRejectsWithCode(pool.prepare(input).metadata(), 'ERR_UNSUPPORTED_INPUT_FORMAT')
     await pool.prepare(input).allowInputFormats(['svg']).png().toBuffer()
     await assertRejectsWithCode(
       pool.prepare(input).allowInputFormats(['png']).png().toBuffer(),
-      'ERR_UNSUPPORTED_FORMAT',
+      'ERR_UNSUPPORTED_INPUT_FORMAT',
     )
   })
 })
@@ -217,7 +220,7 @@ describe('output', () => {
     assert.ok(error instanceof SafeImageOptimizationError)
     assert.ok(error instanceof Error)
     assert.equal(error.name, 'SafeImageOptimizationError')
-    assert.equal(error.code, 'ERR_UNSUPPORTED_FORMAT')
+    assert.equal(error.code, 'ERR_UNSUPPORTED_INPUT_FORMAT')
   })
 })
 

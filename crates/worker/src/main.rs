@@ -7,9 +7,12 @@
 //! seccomp filters if installing them fails (like under QEMU's user mode emulation), instead of
 //! exiting.
 //!
-//! The flags are `--fork-server`, and where to load libavif from (for AVIF output), from
-//! environment variables that `native.ts` reads: `--disable-libavif`, `--disable-libavif-homebrew`
-//! (macOS), and `--libavif-path <path>`.
+//! The flags are `--fork-server`, where to load libavif from (for AVIF output), from environment
+//! variables that `native.ts` reads: `--disable-libavif`, `--disable-libavif-homebrew` (macOS), and
+//! `--libavif-path <path>`, and `--max-threads-per-image <n>` (the pool option, 1 by default), how
+//! many threads an encoder may use. On glibc Linux with seccomp, those threads are started before
+//! the sandbox, which blocks starting any more, and handed to libaom through a preloaded library
+//! (see `thread_pool.rs`).
 //!
 //! Requests arrive on stdin as `[u64 LE length][request]`, and responses are written to stdout,
 //! after `DECODED_FRAME` for transforms (see `nsio_core::protocol`). The worker handles one request
@@ -36,6 +39,16 @@ use nsio_worker::linux_sandbox;
 mod fork_server;
 #[cfg(unix)]
 mod node_ipc;
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+mod thread_pool;
 
 #[global_allocator]
 static GLOBAL: nsio_core::ExitOnOom = nsio_core::ExitOnOom;
@@ -53,6 +66,7 @@ fn main() {
     let memory_limit = number().unwrap_or(0);
     let mut fork_server = false;
     let mut avif = AvifSource::Default { homebrew: true };
+    let mut max_threads: u32 = 1;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--fork-server") => fork_server = true,
@@ -68,6 +82,12 @@ fn main() {
                 };
                 if !matches!(avif, AvifSource::Disabled) {
                     avif = AvifSource::Path(path.into());
+                }
+            }
+            Some("--max-threads-per-image") => {
+                match args.next().and_then(|arg| arg.to_str()?.parse().ok()) {
+                    Some(threads) if threads >= 1 => max_threads = threads,
+                    _ => exit_immediately(EXIT_INVALID_FRAME),
                 }
             }
             // The parent is trusted, and passes the same version, so this is a bug.
@@ -108,6 +128,7 @@ fn main() {
     // doesn't allow opening it. If it fails, AVIF output is unsupported (the error is reported by
     // capabilities requests, and AVIF transforms).
     nsio_core::init_avif(avif);
+    nsio_core::set_max_threads_per_image(max_threads);
 
     #[cfg(unix)]
     if fork_server {
@@ -123,6 +144,27 @@ fn main() {
     let _ = fork_server;
 
     let mut output = take_stdout();
+
+    // After forking (threads don't survive it), and before the sandbox. The thread that runs the
+    // request is the other one.
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))]
+    if max_threads > 1 {
+        match thread_pool::start(max_threads as usize - 1) {
+            Ok(true) => {}
+            // Without the preloaded shim (`native.ts` didn't find it), libaom couldn't start
+            // threads, so it encodes on one.
+            Ok(false) => nsio_core::set_max_threads_per_image(1),
+            Err(_) => exit_immediately(EXIT_SANDBOX_FAILED),
+        }
+    }
 
     #[cfg(all(
         target_os = "linux",

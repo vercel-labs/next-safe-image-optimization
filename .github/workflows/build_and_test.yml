@@ -142,7 +142,7 @@ jobs:
       - name: Check glibc compatibility
         if: ${{ endsWith(matrix.settings.target, '-gnu') }}
         run: |
-          for file in packages/nsio/safe-image-optimization-worker.*; do
+          for file in packages/nsio/safe-image-optimization-*; do
             newest=$(objdump -T "$file" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
             echo "$file requires $newest"
             if [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" != "GLIBC_2.28" ]; then
@@ -153,7 +153,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: worker-${{ matrix.settings.target }}
-          path: packages/nsio/safe-image-optimization-worker.*
+          # glibc Linux targets also have the thread shim (scripts/build-native.mjs).
+          path: |
+            packages/nsio/safe-image-optimization-worker.*
+            packages/nsio/safe-image-optimization-thread-shim.*
           if-no-files-found: error
 
   build-wasm:
@@ -294,12 +297,16 @@ jobs:
           echo "NSIO_TEST_REQUIRE_AVIF=1" >> "$GITHUB_ENV"
       - wait: [worker, test-node]
       # Artifacts don't keep file permissions (chmod does nothing on Windows). The artifact is just
-      # the worker, named for its platform.
+      # the worker, named for its platform, and for glibc Linux, the thread shim.
       - name: Use the downloaded worker
         run: |
           workers=(packages/nsio/safe-image-optimization-worker.*)
           chmod +x "${workers[0]}"
           echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
+          shims=(packages/nsio/safe-image-optimization-thread-shim.*)
+          if [ -e "${shims[0]}" ]; then
+            echo "NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH=$GITHUB_WORKSPACE/${shims[0]}" >> "$GITHUB_ENV"
+          fi
       # Bash expands the glob (Node.js 20's test runner doesn't), including on Windows.
       - run: node --test packages/nsio/test/*.test.js
 
@@ -345,12 +352,16 @@ jobs:
       - run: pnpm --filter @next/safe-image-optimization build:test
       - wait: [worker, image]
       # Artifacts don't keep file permissions (chmod does nothing on Windows). The artifact is just
-      # the worker, named for its platform.
+      # the worker, named for its platform, and for glibc Linux, the thread shim.
       - name: Use the downloaded worker
         run: |
           workers=(packages/nsio/safe-image-optimization-worker.*)
           chmod +x "${workers[0]}"
           echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
+          shims=(packages/nsio/safe-image-optimization-thread-shim.*)
+          if [ -e "${shims[0]}" ]; then
+            echo "NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH=$GITHUB_WORKSPACE/${shims[0]}" >> "$GITHUB_ENV"
+          fi
       - name: Test in Alpine
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" \
@@ -421,12 +432,16 @@ jobs:
       - run: pnpm --filter @next/safe-image-optimization build:test
       - wait: [worker, image, node]
       # Artifacts don't keep file permissions (chmod does nothing on Windows). The artifact is just
-      # the worker, named for its platform.
+      # the worker, named for its platform, and for glibc Linux, the thread shim.
       - name: Use the downloaded worker
         run: |
           workers=(packages/nsio/safe-image-optimization-worker.*)
           chmod +x "${workers[0]}"
           echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
+          shims=(packages/nsio/safe-image-optimization-thread-shim.*)
+          if [ -e "${shims[0]}" ]; then
+            echo "NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH=$GITHUB_WORKSPACE/${shims[0]}" >> "$GITHUB_ENV"
+          fi
       # - NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES: QEMU's user mode
       #   emulation doesn't support seccomp, so workers would fail to install their filters and exit
       #   (`ERR_WORKER_SPAWN`). This runs them unfiltered instead. Nothing here tests the filters.
@@ -438,6 +453,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" \
             -v "$RUNNER_TEMP/node-riscv64:/opt/node:ro" \
             -e NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH \
+            -e NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH \
             -e NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1 \
             -e NSIO_TEST_QEMU=1 \
             nsio-riscv64 /opt/node/bin/node --test packages/nsio/test/*.test.js

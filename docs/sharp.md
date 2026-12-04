@@ -10,7 +10,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 ## API and pipeline
 
 - **Pools instead of a default function:** Pipelines are created with `defaultPool().prepare(input)` or `pool.prepare(input)` instead of calling `sharp(input, options)`.
-- **Concurrency:** The pool's `maxWorkers` option sets how many images are processed in parallel (default: `os.availableParallelism()`). In sharp, that's the size of libuv's thread pool (`UV_THREADPOOL_SIZE`, 4 by default), which has no effect on this library. There's no equivalent of `sharp.concurrency()`, which sets how many threads libvips uses for a single image: each image is processed by one single-threaded worker.
+- **Concurrency:** The pool's `maxWorkers` option sets how many images are processed in parallel (default: `os.availableParallelism()`). In sharp, that's the size of libuv's thread pool (`UV_THREADPOOL_SIZE`, 4 by default), which has no effect on this library. The closest equivalent of `sharp.concurrency()`, which sets how many threads libvips uses for a single image, is the pool's `maxThreadsPerImage` option (default: `1`), which currently only applies to AVIF encoding: everything else in a worker runs on one thread.
 - **Limits are chained methods:** Instead of constructor options (like sharp's `limitInputPixels`), limits are set with `.limitInputPixels()`, `.limitAllocatorMemoryBytes()`, `.limitOutputBytes()`, `.allowInputFormats()`, `.animated()`, `.timeoutMs()`, and `.decodeTimeoutMs()`.
 - **Cancellation and shutdown:** `toBuffer()` and `metadata()` accept an `AbortSignal` (`{ signal }`), and pools can be shut down with `close()` or `destroy()`.
 - **In-memory input only:** Input must be a `Buffer`, `Uint8Array` (or another `ArrayBufferView`), `ArrayBuffer`, or `SharedArrayBuffer`. File paths and streams are not supported.
@@ -44,7 +44,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 
 - **A worker process per image.** By default a worker handles one image and is then replaced, so every image pays for starting a worker (~0.5 ms on Linux with the fork server) and for copying the input and output through a pipe. `replaceWorkerAfter` trades that isolation for throughput.
 - **No shrink-on-load.** libvips decodes a JPEG at a reduced DCT scale when the result is about to be shrunk, so sharp decodes far fewer pixels when generating a thumbnail from a large JPEG. This library always decodes at full size.
-- **One thread per image.** libvips splits a single image across several threads, and this library doesn't, so the gap is widest when only one image is being processed at a time. Throughput here comes from processing several images at once, in separate workers.
+- **One thread per image.** libvips splits a single image across several threads, and this library doesn't (except AVIF encoding, with `maxThreadsPerImage`), so the gap is widest when only one image is being processed at a time. Throughput here comes from processing several images at once, in separate workers.
 - **Resizing and encoding in Rust.** Resampling uses the `fast_image_resize` crate rather than libvips, and JPEG uses `jpeg-encoder` (or mozjpeg without assembly) rather than libjpeg-turbo.
 
 [`packages/bench`](../packages/bench/README.md) measures all of this against sharp, `@napi-rs/image`, and `Bun.Image`, and documents what the numbers don't cover.

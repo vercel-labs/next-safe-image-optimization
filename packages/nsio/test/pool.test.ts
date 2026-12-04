@@ -46,6 +46,12 @@ describe('pool', () => {
     for (const idleTimeoutMs of [0, 1.5, 3_000_000_000]) {
       new Pool({ idleTimeoutMs })
     }
+    for (const maxThreadsPerImage of [0, 1.5, 65, NaN, '2']) {
+      assert.throws(() => new Pool({ maxThreadsPerImage: maxThreadsPerImage as never }), TypeError)
+    }
+    for (const maxThreadsPerImage of [1, 64]) {
+      new Pool({ maxThreadsPerImage })
+    }
     assert.throws(() => new Pool({ forkServer: 'yes' as never }), TypeError)
     assert.throws(() => new Pool({ disableLibAvif: 1 as never }), TypeError)
     for (const replaceWorkerAfter of [-1, 1.5, NaN, '2']) {

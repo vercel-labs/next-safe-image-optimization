@@ -11,7 +11,7 @@ use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use typeshare_annotation::typeshare;
 
-pub use self::avif::AvifSpec;
+pub use self::avif::{AvifSpec, set_max_threads_per_image};
 pub use self::gif::GifSpec;
 pub use self::jpeg::JpegSpec;
 pub use self::png::PngSpec;

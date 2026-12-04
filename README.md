@@ -226,10 +226,27 @@ const pool = new Pool({
    * How many processes (or wasm instances) can be used to process requests in parallel. Workers are
    * created lazily. Each worker processes a single image at a time.
    *
-   * In future versions of this library, some codecs may use their own thread pools to process parts
-   * of the same image in parallel, so this is not a hard cap on total parallelism or CPU usage.
+   * Each worker can use up to `maxThreadsPerImage` threads, so the total number of threads can be up
+   * to `maxWorkers * maxThreadsPerImage`.
    */
   maxWorkers: os.availableParallelism(),
+  /**
+   * How many threads each worker may use to encode a single image, including its main thread.
+   * Currently, only AVIF encoding (with `libaom`) uses more than one thread.
+   *
+   * Extra threads make a single image faster, but not throughput when every worker is busy, so this
+   * is mostly useful when `maxWorkers` is lower than the number of CPU cores. AVIF output with more
+   * than one thread can differ slightly from single-threaded output.
+   *
+   * On Linux, each worker starts `maxThreadsPerImage - 1` threads before installing its `seccomp`
+   * filter, which blocks starting any more, so a compromised worker can't use more CPU than this
+   * allows. libaom gets them through a small library that's preloaded into the worker (from the
+   * same package). If it can't be preloaded (like if its path has a space or a colon), workers use
+   * one thread.
+   *
+   * At most 64. Ignored when using WASM.
+   */
+  maxThreadsPerImage: 1,
   /**
    * The number of images a worker process (or WASM instance) processes, one after another, before
    * it's terminated and replaced.

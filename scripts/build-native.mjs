@@ -2,7 +2,10 @@
 // CI's release build of the worker binary (`crates/worker`) for a target, which it copies to
 // `packages/nsio/safe-image-optimization-worker.<platform>`, for scripts/pack-npm.mjs (and CI's
 // tests, with `NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH`). The platform is Node's (like
-// `linux-x64-gnu`, or `darwin-arm64`). Local builds don't need this: `pnpm test` uses
+// `linux-x64-gnu`, or `darwin-arm64`). For glibc Linux targets, it also builds the thread shim
+// (`crates/thread-shim`), and copies it to
+// `packages/nsio/safe-image-optimization-thread-shim.<platform>.so` (CI's tests use it with
+// `NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH`). Local builds don't need this: `pnpm test` uses
 // `target/debug`, and `pnpm test:release` uses `target/release` (from crates/worker/turbo.json's
 // `build:release`, with the same `--config`).
 //
@@ -62,6 +65,7 @@ const cargoTarget = cross && target.endsWith('-gnu') ? `${target}.${GLIBC_VERSIO
 // and local release builds (`pnpm build:release`) don't do it: they're slightly larger, and print
 // panics.
 const env = { RUSTC_BOOTSTRAP: '1' }
+const threadShim = target.endsWith('-linux-gnu')
 if (cross && target.startsWith('riscv')) {
   env.CARGO_ZIGBUILD_ZIG_PATH = join(root, 'scripts', 'zig-without-march.sh')
 }
@@ -70,6 +74,7 @@ run(
   [
     cross ? 'zigbuild' : 'build',
     '--package=nsio-worker',
+    ...(threadShim ? ['--package=nsio-thread-shim'] : []),
     '--release',
     '--locked',
     `--target=${cargoTarget}`,
@@ -89,5 +94,15 @@ if (name === undefined) {
   process.exit(1)
 }
 const exe = name.startsWith('win32') ? '.exe' : ''
-const worker = join(root, 'target', target, 'release', `safe-image-optimization-worker${exe}`)
-copyFileSync(worker, join(root, 'packages', 'nsio', `safe-image-optimization-worker.${name}${exe}`))
+const release = join(root, 'target', target, 'release')
+const packageDir = join(root, 'packages', 'nsio')
+copyFileSync(
+  join(release, `safe-image-optimization-worker${exe}`),
+  join(packageDir, `safe-image-optimization-worker.${name}${exe}`),
+)
+if (threadShim) {
+  copyFileSync(
+    join(release, 'libnsio_thread_shim.so'),
+    join(packageDir, `safe-image-optimization-thread-shim.${name}.so`),
+  )
+}

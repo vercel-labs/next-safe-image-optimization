@@ -4,8 +4,9 @@
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import type { Socket } from 'node:net'
+import { existsSync } from 'node:fs'
 import { constants } from 'node:os'
-import { resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { isMusl } from './musl.js'
 import {
@@ -31,6 +32,13 @@ export interface NativeOptions extends WorkerPoolOptions {
   inheritStderr?: boolean
   /** Where workers load libavif from, for AVIF output (see `Pool.outputFormats()`). */
   libavif?: LibavifOptions
+  /** How many threads each worker may encode with. Default: 1. */
+  maxThreadsPerImage?: number
+  /**
+   * `libnsio_thread_shim.so` (glibc Linux only), which workers need to encode with more than one
+   * thread (see `crates/worker/src/thread_pool.rs`). Without it, they use one thread.
+   */
+  threadShim?: string
 }
 
 export interface LibavifOptions {
@@ -87,10 +95,27 @@ function platforms(): string[] {
  */
 export const WORKER_PATH_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH'
 
+/**
+ * With `WORKER_PATH_VARIABLE`, the thread shim to preload into workers, instead of
+ * `libnsio_thread_shim.so` next to the worker (where cargo builds it). Like the worker's, it's used
+ * even if it doesn't exist.
+ */
+export const THREAD_SHIM_PATH_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH'
+
+const THREAD_SHIM = 'libnsio_thread_shim.so'
+
 export interface WorkerBinary {
   path: string
   /** From `WORKER_PATH_VARIABLE`, instead of the platform's package. */
   local: boolean
+  /** The thread shim, if there is one (see `NativeOptions`). */
+  threadShim?: string
+}
+
+/** What a platform package exports (from scripts/pack-npm.mjs). */
+interface PlatformPackage {
+  worker: string
+  threadShim?: string
 }
 
 /**
@@ -100,46 +125,53 @@ export interface WorkerBinary {
 export function findWorker(): WorkerBinary | undefined {
   const override = process.env[WORKER_PATH_VARIABLE]
   if (override) {
-    return { path: resolve(override), local: true }
+    const path = resolve(override)
+    const shimOverride = process.env[THREAD_SHIM_PATH_VARIABLE]
+    const shim = shimOverride ? resolve(shimOverride) : join(dirname(path), THREAD_SHIM)
+    return {
+      path,
+      local: true,
+      threadShim: shimOverride || existsSync(shim) ? shim : undefined,
+    }
   }
   for (const platform of platforms()) {
     try {
       // Keep these requires literal so @vercel/nft and Turbopack can trace the optional packages.
       // Each package's entry point exposes its worker through a traceable filesystem reference;
       // resolving a dynamically constructed package name would omit it from standalone output.
-      let path: string
+      let found: PlatformPackage
       switch (platform) {
         case 'darwin-arm64':
-          path = require('@next/safe-image-optimization-darwin-arm64')
+          found = require('@next/safe-image-optimization-darwin-arm64')
           break
         case 'darwin-x64':
-          path = require('@next/safe-image-optimization-darwin-x64')
+          found = require('@next/safe-image-optimization-darwin-x64')
           break
         case 'win32-x64-msvc':
-          path = require('@next/safe-image-optimization-win32-x64-msvc')
+          found = require('@next/safe-image-optimization-win32-x64-msvc')
           break
         case 'win32-arm64-msvc':
-          path = require('@next/safe-image-optimization-win32-arm64-msvc')
+          found = require('@next/safe-image-optimization-win32-arm64-msvc')
           break
         case 'linux-x64-gnu':
-          path = require('@next/safe-image-optimization-linux-x64-gnu')
+          found = require('@next/safe-image-optimization-linux-x64-gnu')
           break
         case 'linux-arm64-gnu':
-          path = require('@next/safe-image-optimization-linux-arm64-gnu')
+          found = require('@next/safe-image-optimization-linux-arm64-gnu')
           break
         case 'linux-x64-musl':
-          path = require('@next/safe-image-optimization-linux-x64-musl')
+          found = require('@next/safe-image-optimization-linux-x64-musl')
           break
         case 'linux-arm64-musl':
-          path = require('@next/safe-image-optimization-linux-arm64-musl')
+          found = require('@next/safe-image-optimization-linux-arm64-musl')
           break
         case 'linux-riscv64-gnu':
-          path = require('@next/safe-image-optimization-linux-riscv64-gnu')
+          found = require('@next/safe-image-optimization-linux-riscv64-gnu')
           break
         default:
           continue
       }
-      return { path, local: false }
+      return { path: found.worker, local: false, threadShim: found.threadShim }
     } catch {
       // Optional packages may be absent, or their worker missing. Try the next platform.
       continue
@@ -195,15 +227,28 @@ function start(options: NativeOptions, forkServer: boolean): Promise<Started | W
     String(memoryLimit),
     ...(forkServer ? ['--fork-server'] : []),
     ...libavifArgs(options.libavif),
+    ...(options.maxThreadsPerImage === undefined || options.maxThreadsPerImage === 1
+      ? []
+      : ['--max-threads-per-image', String(options.maxThreadsPerImage)]),
   ]
   const stderr = options.inheritStderr ? 'inherit' : 'ignore'
+  const env: Record<string, string> = {}
+  if (process.platform === 'linux') {
+    if (process.env[IGNORE_SECCOMP_FAILURES] === '1') {
+      env[IGNORE_SECCOMP_FAILURES] = '1'
+    }
+    // Forked workers inherit it from the fork server (which clears its environment). glibc splits
+    // `LD_PRELOAD` on spaces and colons (with no escaping), so a path with either can't be
+    // preloaded, and workers use one thread.
+    const shim = options.threadShim
+    if (shim !== undefined && (options.maxThreadsPerImage ?? 1) > 1 && !/[ :]/.test(shim)) {
+      env.LD_PRELOAD = shim
+    }
+  }
   let child: ChildProcess
   try {
     child = spawn(options.workerPath, args, {
-      env:
-        process.platform === 'linux' && process.env[IGNORE_SECCOMP_FAILURES] === '1'
-          ? { [IGNORE_SECCOMP_FAILURES]: '1' }
-          : {},
+      env,
       stdio: forkServer ? ['ignore', 'ignore', stderr, 'ipc'] : ['pipe', 'pipe', stderr],
       windowsHide: true,
     })

@@ -7,8 +7,10 @@
 //!
 //! [`init`] loads the library, which has to happen before the worker's seccomp filters are
 //! installed (they block opening files), and before the fork server forks, so that forked workers
-//! inherit it. Only libaom is used to encode: rav1e and SVT-AV1 start threads, which the sandbox
-//! doesn't allow, so the library is unsupported without it.
+//! inherit it. Only libaom is used to encode: it starts at most `max_threads - 1` threads, which
+//! the worker starts before its sandbox (which blocks starting any more), and hands to libaom from
+//! its own `pthread_create`. rav1e and SVT-AV1 start as many threads as they find cores, so the
+//! library is unsupported without libaom.
 //!
 //! libavif only adds fields at the end of structs within a soname, and the structs it allocates
 //! itself (`avifImage`, `avifEncoder`) are only accessed through pointers, so a newer library's

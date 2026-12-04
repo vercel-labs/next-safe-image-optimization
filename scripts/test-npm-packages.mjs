@@ -36,6 +36,7 @@ const overrides = Object.fromEntries(
 const {
   NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH: _workerPath,
   NEXT_SAFE_IMAGE_OPTIMIZATION_WASM_PATH: _wasmPath,
+  NEXT_SAFE_IMAGE_OPTIMIZATION_THREAD_SHIM_PATH: _threadShimPath,
   ...env
 } = process.env
 

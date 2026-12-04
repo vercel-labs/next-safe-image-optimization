@@ -184,6 +184,39 @@ describe('avif output', { skip: !avif.supported }, () => {
     await assertSimilar(high, input, 3)
   })
 
+  // On Linux, libaom's threads come from the worker's pool (seccomp blocks starting them), so it
+  // fails to encode if they don't. Each worker encodes several images, which reuse the pool's
+  // threads.
+  for (const forkServer of [true, false]) {
+    test(
+      `maxThreadsPerImage${forkServer ? '' : ' without the fork server'}`,
+      { skip: backend === 'wasm' },
+      async () => {
+        const raw = pattern(640, 480, 4)
+        const input = await fromRaw(raw).png().toBuffer()
+        const encode = async (maxThreadsPerImage: number) => {
+          await using threaded = new Pool({
+            maxThreadsPerImage,
+            maxWorkers: 1,
+            replaceWorkerAfter: 3,
+            forkServer,
+          })
+          return Promise.all(
+            [0, 1, 2].map(() => threaded.prepare(input).avif({ effort: 6 }).toBuffer()),
+          )
+        }
+        const [one, two, four] = [await encode(1), await encode(2), await encode(4)]
+        for (const data of [...two, ...four]) {
+          // libaom's output only depends on whether it's multi-threaded.
+          assert.deepEqual(data, two[0])
+        }
+        // So this fails if workers fell back to one thread (like without the thread shim).
+        assert.notDeepEqual(two[0], one[0], 'the same as with one thread')
+        await assertSimilar(two[0]!, input, 6, 4)
+      },
+    )
+  }
+
   test('invalid options', async () => {
     const input = await fromRaw(rgb).png().toBuffer()
     for (const options of [

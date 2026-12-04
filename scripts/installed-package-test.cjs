@@ -2,6 +2,7 @@
 // NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND set to the backend to test.
 
 const { Pool } = require('@next/safe-image-optimization')
+const { createRequire } = require('node:module')
 const { crc32, deflateSync } = require('node:zlib')
 
 function chunk(type, data) {
@@ -34,6 +35,43 @@ function png(width, height) {
   ])
 }
 
+/**
+ * glibc Linux packages have the thread shim, which workers preload with `maxThreadsPerImage` above
+ * 1. Elsewhere, that only checks that the option doesn't break workers. If AVIF output is supported,
+ * also checks that libaom encodes on several threads (its output is different with one).
+ */
+async function threads() {
+  // Large enough for libaom to split.
+  const input = png(640, 480)
+  const glibc =
+    process.platform === 'linux' && process.report.getReport().header.glibcVersionRuntime
+  if (glibc) {
+    // Only the main package depends on it (and packages aren't hoisted).
+    const main = createRequire(require.resolve('@next/safe-image-optimization'))
+    const { threadShim } = main(`@next/safe-image-optimization-linux-${process.arch}-gnu`)
+    if (!threadShim) {
+      throw new Error('the glibc package has no thread shim')
+    }
+  }
+  const encode = async (maxThreadsPerImage, format) => {
+    const pool = new Pool({ maxThreadsPerImage })
+    try {
+      if (format === 'avif' && !(await pool.outputFormats()).avif.supported) {
+        return undefined
+      }
+      return await pool.prepare(input).timeoutMs(30_000)[format]().toBuffer()
+    } finally {
+      await pool.close()
+    }
+  }
+  await encode(2, 'png')
+  const [one, two] = [await encode(1, 'avif'), await encode(2, 'avif')]
+  if (one !== undefined && one.equals(two)) {
+    throw new Error('maxThreadsPerImage: AVIF output is the same as with one thread')
+  }
+  console.log(`native threads: ok${one === undefined ? ' (without AVIF)' : ''}`)
+}
+
 async function main() {
   const backend = process.env.NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND
   const pool = new Pool()
@@ -61,6 +99,9 @@ async function main() {
     }
   }
   await pool.close()
+  if (backend === 'native') {
+    await threads()
+  }
   console.log(`${backend}: ok`)
 }
 

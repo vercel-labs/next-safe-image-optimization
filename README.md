@@ -192,6 +192,8 @@ When aborted, a queued request is removed from the queue or an in-progress worke
 
 Images are processed using a pool of processes (native) or threads (WASM only). `defaultPool()` returns a shared pool with default options. You can create a custom worker pool:
 
+<!-- Keep these pool option doc comments in sync with packages/nsio/index.ts -->
+
 ```js
 const { Pool } = require('@next/safe-image-optimization')
 
@@ -206,7 +208,8 @@ const pool = new Pool({
    */
   maxWorkers: os.availableParallelism(),
   /**
-   * How many times the same worker can be used before being killed and replaced.
+   * The number of images a worker process (or WASM instance) processes, one after another, before
+   * it's terminated and replaced.
    *
    * If there is a vulnerability in an image codec, a malicious input image could corrupt memory in
    * a worker, leaking information across requests. A limit of `1` ensures that memory is not shared
@@ -215,10 +218,10 @@ const pool = new Pool({
    * Increasing this limit can improve performance on platforms where spawning a new process is
    * expensive.
    */
-  maxImagesPerWorker: process.platform === 'win32' ? 64 : 1,
+  replaceWorkerAfter: process.platform === 'win32' ? 64 : 1,
   /**
    * How long to keep an idle worker alive after processing an image. This has no effect if
-   * `maxImagesPerWorker` is 1. A value of 0 never cleans up idle processes.
+   * `replaceWorkerAfter` is 1. A value of 0 never cleans up idle processes.
    */
   idleTimeoutMs: 10_000, // 10 seconds
   /**

@@ -128,17 +128,17 @@ async function bunEncodesAvif(Image: BunImageConstructor): Promise<boolean> {
 }
 
 /**
- * `maxImagesPerWorker` is the knob that costs the most throughput: the default (1) replaces a
+ * `replaceWorkerAfter` is the knob that costs the most throughput: the default (1) replaces a
  * worker after every image, so a bug in a decoder can't leak one image into the next. Both
  * settings are measured, because the difference is the price of that guarantee.
  */
-function nsioLibrary(maxWorkers: number, maxImagesPerWorker: number): Library {
-  const pool = new Pool({ maxWorkers, maxImagesPerWorker })
+function nsioLibrary(maxWorkers: number, replaceWorkerAfter: number): Library {
+  const pool = new Pool({ maxWorkers, replaceWorkerAfter })
   return {
     name:
-      maxImagesPerWorker === 1
+      replaceWorkerAfter === 1
         ? '@next/safe-image-optimization'
-        : `@next/safe-image-optimization (maxImagesPerWorker: ${maxImagesPerWorker})`,
+        : `@next/safe-image-optimization (replaceWorkerAfter: ${replaceWorkerAfter})`,
     // No AVIF encoder: it only decodes AVIF.
     supports: (format) => format !== 'avif',
     run: ({ input, width, format }) => {

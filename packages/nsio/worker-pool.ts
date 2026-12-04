@@ -2,7 +2,7 @@
 // handle one request at a time. Each backend only starts workers (`WorkerPool.startWorker()`), and
 // carries their requests and messages. Workers are untrusted: the pool validates everything they
 // send, and kills one that sends a malformed response, or anything it wasn't asked for. A worker
-// is also killed after a timeout, an abort, or `maxImagesPerWorker` responses.
+// is also killed after a timeout, an abort, or `replaceWorkerAfter` responses.
 
 import { POOL_CLOSED, decodeResponse, encodeRequest, failure, invalidResponse } from './protocol.js'
 import type { Backend, RequestKind, RunOptions, RunResult, WorkerError } from './protocol.js'
@@ -12,7 +12,7 @@ export interface WorkerPoolOptions {
   /** With 0, or over `MAX_TIMEOUT_MS`, idle workers never exit. */
   idleTimeoutMs: number
   /** Responses before a worker is killed, or 0 for no limit. */
-  maxImagesPerWorker: number
+  replaceWorkerAfter: number
 }
 
 /** A request, as the backend's workers see it. */
@@ -312,8 +312,8 @@ export abstract class WorkerPool<W extends PoolWorker> implements Backend {
   }
 
   #release(slot: Slot<W>) {
-    const { maxImagesPerWorker } = this.#options
-    if (maxImagesPerWorker !== 0 && ++slot.responses >= maxImagesPerWorker) {
+    const { replaceWorkerAfter } = this.#options
+    if (replaceWorkerAfter !== 0 && ++slot.responses >= replaceWorkerAfter) {
       this.#discard(slot)
       return
     }

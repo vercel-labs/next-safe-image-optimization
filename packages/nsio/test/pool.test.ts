@@ -47,11 +47,11 @@ describe('pool', () => {
       new Pool({ idleTimeoutMs })
     }
     assert.throws(() => new Pool({ forkServer: 'yes' as never }), TypeError)
-    for (const maxImagesPerWorker of [-1, 1.5, NaN, '2']) {
-      assert.throws(() => new Pool({ maxImagesPerWorker: maxImagesPerWorker as never }), TypeError)
+    for (const replaceWorkerAfter of [-1, 1.5, NaN, '2']) {
+      assert.throws(() => new Pool({ replaceWorkerAfter: replaceWorkerAfter as never }), TypeError)
     }
-    for (const maxImagesPerWorker of [0, 1, 64]) {
-      new Pool({ maxImagesPerWorker })
+    for (const replaceWorkerAfter of [0, 1, 64]) {
+      new Pool({ replaceWorkerAfter })
     }
     for (const ms of [-1, -0.5, NaN, undefined, '10']) {
       assert.throws(
@@ -110,7 +110,7 @@ describe('pool', () => {
       // `setTimeout` would treat this as 1ms, with a `TimeoutOverflowWarning`. 0 never expires.
       // Workers are only idle if they're reused.
       for (const idleTimeoutMs of [3_000_000_000, 0]) {
-        await new Pool({ idleTimeoutMs, maxImagesPerWorker: 0 }).prepare(input).toBuffer()
+        await new Pool({ idleTimeoutMs, replaceWorkerAfter: 0 }).prepare(input).toBuffer()
       }
       await new Promise((resolve) => setImmediate(resolve))
     } finally {
@@ -139,8 +139,8 @@ describe('pool', () => {
 
   test('workers can be reused', async () => {
     const input = await fromRaw(pattern(64, 64)).png().toBuffer()
-    for (const maxImagesPerWorker of [0, 1, 2]) {
-      const pool = new Pool({ maxWorkers: 2, maxImagesPerWorker })
+    for (const replaceWorkerAfter of [0, 1, 2]) {
+      const pool = new Pool({ maxWorkers: 2, replaceWorkerAfter })
       const results = await Promise.all(
         Array.from({ length: 5 }, (_, i) =>
           pool
@@ -204,7 +204,7 @@ describe('pool', () => {
       const { Pool } = require('./dist/index.js')
       // A 1x1 PNG.
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')
-      new Pool({ idleTimeoutMs: 0, maxImagesPerWorker: 0 }).prepare(png).toBuffer().then(() => console.log('done'))
+      new Pool({ idleTimeoutMs: 0, replaceWorkerAfter: 0 }).prepare(png).toBuffer().then(() => console.log('done'))
     `
     const start = performance.now()
     const child = spawnSync(process.execPath, ['-e', script], {
@@ -481,7 +481,7 @@ describe('fork server', { skip: backend !== 'native' || process.platform === 'wi
 
   test('workers are forked from a fork server', async () => {
     const before = new Set(servers().map(({ pid }) => pid))
-    const pool = new Pool({ maxWorkers: 2, maxImagesPerWorker: 0 })
+    const pool = new Pool({ maxWorkers: 2, replaceWorkerAfter: 0 })
     const input = await fromRaw(pattern(64, 64)).png().toBuffer()
     await Promise.all([pool.prepare(input).png().toBuffer(), pool.prepare(input).png().toBuffer()])
     const all = processes()
@@ -501,7 +501,7 @@ describe('fork server', { skip: backend !== 'native' || process.platform === 'wi
 
   test('the pool replaces a fork server that exits', async () => {
     const before = new Set(servers().map(({ pid }) => pid))
-    const pool = new Pool({ maxWorkers: 1, maxImagesPerWorker: 0 })
+    const pool = new Pool({ maxWorkers: 1, replaceWorkerAfter: 0 })
     const input = await fromRaw(pattern(64, 64)).png().toBuffer()
     await pool.prepare(input).png().toBuffer()
     const [server] = servers().filter(({ pid }) => !before.has(pid))
@@ -522,7 +522,7 @@ describe('fork server', { skip: backend !== 'native' || process.platform === 'wi
 
   test('close() stops the workers and the fork server', async () => {
     const before = new Set(servers().map(({ pid }) => pid))
-    const pool = new Pool({ maxWorkers: 2, maxImagesPerWorker: 0 })
+    const pool = new Pool({ maxWorkers: 2, replaceWorkerAfter: 0 })
     const input = await fromRaw(pattern(64, 64)).png().toBuffer()
     await Promise.all([pool.prepare(input).png().toBuffer(), pool.prepare(input).png().toBuffer()])
     const [server] = servers().filter(({ pid }) => !before.has(pid))
@@ -538,7 +538,7 @@ describe('fork server', { skip: backend !== 'native' || process.platform === 'wi
         ({ ppid, args }) => ppid === process.pid && args.includes('safe-image-optimization-worker'),
       )
     const before = new Set(spawned().map(({ pid }) => pid))
-    const pool = new Pool({ maxWorkers: 2, forkServer: false, maxImagesPerWorker: 0 })
+    const pool = new Pool({ maxWorkers: 2, forkServer: false, replaceWorkerAfter: 0 })
     const input = await fromRaw(pattern(64, 64)).png().toBuffer()
     await Promise.all([pool.prepare(input).png().toBuffer(), pool.prepare(input).png().toBuffer()])
     const added = spawned().filter(({ pid }) => !before.has(pid))
@@ -564,13 +564,13 @@ describe(
     function nativeBackend(
       workerPath: string,
       forkServer = false,
-      maxImagesPerWorker = 1,
+      replaceWorkerAfter = 1,
     ): NativeBackend {
       return new NativeBackend({
         workerPath,
         maxWorkers: 1,
         idleTimeoutMs: 1000,
-        maxImagesPerWorker,
+        replaceWorkerAfter,
         memoryLimit: 0,
         forkServer,
       })
@@ -655,7 +655,7 @@ describe(
       )
     }
 
-    test('workers are replaced after maxImagesPerWorker responses', async () => {
+    test('workers are replaced after replaceWorkerAfter responses', async () => {
       const path = counter()
       for (const [max, expected] of [
         [1, '1111'],
@@ -667,7 +667,7 @@ describe(
         for (let i = 0; i < 4; i++) {
           responses += data(await run(path, undefined, false, pool))
         }
-        assert.equal(responses, expected, `maxImagesPerWorker: ${max}`)
+        assert.equal(responses, expected, `replaceWorkerAfter: ${max}`)
       }
     })
 

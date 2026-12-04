@@ -5,7 +5,8 @@ global-min-publish-age = "48 hours"
 
 # On riscv, rav1d enables `stdarch_riscv_feature_detection` (unstable) for
 # `is_riscv_feature_detected!`, even without asm. This allows nightly features in rav1d only (and
-# does nothing on other targets).
+# does nothing on other targets). scripts/build-native.mjs overrides it with `RUSTC_BOOTSTRAP=1`, so
+# build scripts that probe for nightly features (like thiserror's) compile different code there.
 [env]
 RUSTC_BOOTSTRAP = "rav1d"
 

@@ -29,6 +29,30 @@ export interface NativeOptions extends WorkerPoolOptions {
   forkServer?: boolean
   /** Show the workers' stderr, instead of discarding it. Default: `false`. */
   inheritStderr?: boolean
+  /** Where workers load libavif from, for AVIF output (see `Pool.outputFormats()`). */
+  libavif?: LibavifOptions
+}
+
+export interface LibavifOptions {
+  disabled: boolean
+  /** On macOS, fall back to Homebrew's libavif. */
+  homebrew: boolean
+  /** An absolute path, instead of looking it up. */
+  path?: string
+}
+
+/** The worker's flags for `LibavifOptions` (see `crates/worker/src/main.rs`). */
+function libavifArgs(libavif: LibavifOptions | undefined): string[] {
+  if (libavif === undefined) {
+    return []
+  }
+  if (libavif.disabled) {
+    return ['--disable-libavif']
+  }
+  return [
+    ...(libavif.homebrew ? [] : ['--disable-libavif-homebrew']),
+    ...(libavif.path === undefined ? [] : ['--libavif-path', libavif.path]),
+  ]
 }
 
 /**
@@ -170,6 +194,7 @@ function start(options: NativeOptions, forkServer: boolean): Promise<Started | W
     String(process.pid),
     String(memoryLimit),
     ...(forkServer ? ['--fork-server'] : []),
+    ...libavifArgs(options.libavif),
   ]
   const stderr = options.inheritStderr ? 'inherit' : 'ignore'
   let child: ChildProcess

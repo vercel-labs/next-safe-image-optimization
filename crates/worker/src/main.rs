@@ -1,11 +1,15 @@
 //! The worker process. The JS wrapper (`packages/nsio/native.ts`) spawns it with the arguments
-//! `<version> <parent pid> <memory limit in bytes, or 0>`, an empty environment, and pipes for
-//! stdin and stdout. On unix, it instead spawns it once as a fork server (`--fork-server`), which
+//! `<version> <parent pid> <memory limit in bytes, or 0> [flags]`, an empty environment, and pipes
+//! for stdin and stdout. On unix, it instead spawns it once as a fork server (`--fork-server`), which
 //! forks workers with the same setup, except that stdin and stdout are a Unix socket (see
 //! `fork_server.rs`). The only environment variable it may get is
 //! `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1`, which runs workers without
 //! seccomp filters if installing them fails (like under QEMU's user mode emulation), instead of
 //! exiting.
+//!
+//! The flags are `--fork-server`, and where to load libavif from (for AVIF output), from
+//! environment variables that `native.ts` reads: `--disable-libavif`, `--disable-libavif-homebrew`
+//! (macOS), and `--libavif-path <path>`.
 //!
 //! Requests arrive on stdin as `[u64 LE length][request]`, and responses are written to stdout,
 //! after `DECODED_FRAME` for transforms (see `nsio_core::protocol`). The worker handles one request
@@ -21,10 +25,10 @@ use std::sync::mpsc;
 #[cfg(not(target_os = "linux"))]
 use std::thread;
 
-use nsio_core::exit_immediately;
 use nsio_core::protocol::{
     self, DECODED_FRAME, EXIT_INVALID_FRAME, EXIT_SANDBOX_FAILED, EXIT_VERSION_MISMATCH,
 };
+use nsio_core::{AvifSource, exit_immediately};
 #[cfg(target_os = "linux")]
 use nsio_worker::linux_sandbox;
 
@@ -47,7 +51,29 @@ fn main() {
     };
     let parent = number().and_then(|pid| u32::try_from(pid).ok());
     let memory_limit = number().unwrap_or(0);
-    let fork_server = args.next().is_some_and(|arg| arg == "--fork-server");
+    let mut fork_server = false;
+    let mut avif = AvifSource::Default { homebrew: true };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--fork-server") => fork_server = true,
+            Some("--disable-libavif") => avif = AvifSource::Disabled,
+            Some("--disable-libavif-homebrew") => {
+                if let AvifSource::Default { homebrew } = &mut avif {
+                    *homebrew = false;
+                }
+            }
+            Some("--libavif-path") => {
+                let Some(path) = args.next() else {
+                    exit_immediately(EXIT_INVALID_FRAME);
+                };
+                if !matches!(avif, AvifSource::Disabled) {
+                    avif = AvifSource::Path(path.into());
+                }
+            }
+            // The parent is trusted, and passes the same version, so this is a bug.
+            _ => exit_immediately(EXIT_INVALID_FRAME),
+        }
+    }
 
     // Forked workers inherit the limit.
     #[cfg(target_os = "linux")]
@@ -77,6 +103,11 @@ fn main() {
         std::env::var_os("NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES")
             .is_some_and(|value| value == "1"),
     );
+
+    // Before forking, so that forked workers inherit the library, and before the sandbox, which
+    // doesn't allow opening it. If it fails, AVIF output is unsupported (the error is reported by
+    // capabilities requests, and AVIF transforms).
+    nsio_core::init_avif(avif);
 
     #[cfg(unix)]
     if fork_server {

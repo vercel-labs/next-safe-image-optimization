@@ -16,6 +16,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 # Must differ from build_and_test.yml's group: when it's called, its `github.workflow` is this workflow's, so
 # the same expression would make the two wait for each other.
 concurrency:
@@ -42,7 +46,6 @@ jobs:
           DRY_RUN: ${{ inputs.dry-run }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
           version=$(node -p 'require("./packages/nsio/package.json").version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$DRY_RUN" = "true" ]; then
@@ -86,7 +89,6 @@ jobs:
         id: rust
         background: true
         run: |
-          set -euo pipefail
           rustup toolchain install
           cargo fetch --locked
       - name: Install cargo-about
@@ -96,7 +98,6 @@ jobs:
           CARGO_ABOUT_VERSION: 0.9.3
           CARGO_ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
         run: |
-          set -euo pipefail
           dir="$RUNNER_TEMP/cargo-about"
           mkdir -p "$dir/bin"
           curl --retry 3 -fsSL -o "$dir/cargo-about.tar.gz" \
@@ -170,7 +171,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          set -euo pipefail
           flags=()
           if [[ "$VERSION" == *-* ]]; then
             flags+=(--prerelease)

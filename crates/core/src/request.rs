@@ -7,7 +7,7 @@ use serde::Deserialize;
 use typeshare_annotation::typeshare;
 
 use crate::decode::InputFormat;
-use crate::encode::{GifSpec, JpegSpec, OutputFormat, OutputSpec, PngSpec, WebpSpec};
+use crate::encode::{AvifSpec, GifSpec, JpegSpec, OutputFormat, OutputSpec, PngSpec, WebpSpec};
 use crate::error::{Error, Result};
 use crate::limits::{Animated, Limits};
 use crate::ops::{self, ResizeSpec};
@@ -18,7 +18,13 @@ use crate::pipeline::Pipeline;
 pub enum Request {
     Transform(Box<TransformOptions>),
     Metadata(LimitOptions),
+    /// Which output formats this worker supports (only AVIF varies), without an input.
+    Capabilities(CapabilitiesOptions),
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilitiesOptions {}
 
 /// The filters that `image` implements, named like sharp's.
 #[typeshare]
@@ -79,6 +85,25 @@ struct GifOptions {
 }
 
 #[typeshare]
+#[derive(Deserialize)]
+enum ChromaSubsampling {
+    #[serde(rename = "4:2:0")]
+    Yuv420,
+    #[serde(rename = "4:4:4")]
+    Yuv444,
+}
+
+#[typeshare]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AvifOptions {
+    quality: Option<f64>,
+    lossless: Option<bool>,
+    effort: Option<f64>,
+    chroma_subsampling: Option<ChromaSubsampling>,
+}
+
+#[typeshare]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LimitOptions {
@@ -105,6 +130,7 @@ pub struct TransformOptions {
     png: Option<PngOptions>,
     webp: Option<WebpOptions>,
     gif: Option<GifOptions>,
+    avif: Option<AvifOptions>,
 }
 
 pub fn parse(json: &[u8]) -> Result<Request> {
@@ -245,6 +271,22 @@ fn parse_output(options: &mut TransformOptions) -> Result<Option<OutputSpec>> {
             }
             OutputSpec::Gif(spec)
         }
+        OutputFormat::Avif => {
+            let mut spec = AvifSpec::default();
+            if let Some(o) = options.avif.take() {
+                if let Some(q) = o.quality {
+                    spec.quality = int("avif.quality", q, 1.0, 100.0)? as u8;
+                }
+                if let Some(e) = o.effort {
+                    spec.effort = int("avif.effort", e, 0.0, 9.0)? as u8;
+                }
+                if let Some(chroma) = o.chroma_subsampling {
+                    spec.subsample = matches!(chroma, ChromaSubsampling::Yuv420);
+                }
+                spec.lossless = o.lossless.unwrap_or(spec.lossless);
+            }
+            OutputSpec::Avif(spec)
+        }
     }))
 }
 
@@ -299,6 +341,7 @@ mod tests {
             .and_then(|request| match request {
                 Request::Transform(options) => parse_pipeline(options).map(drop),
                 Request::Metadata(options) => parse_limits(Some(options)).map(drop),
+                Request::Capabilities(_) => Ok(()),
             })
             .expect_err(json)
     }
@@ -328,9 +371,18 @@ mod tests {
                 "png.compressionLevel must be",
             ),
             (
-                r#"{"transform":{"format":"avif"}}"#,
-                "unknown variant `avif`",
+                r#"{"transform":{"format":"heif"}}"#,
+                "unknown variant `heif`",
             ),
+            (
+                r#"{"transform":{"format":"avif","avif":{"effort":10}}}"#,
+                "avif.effort must be",
+            ),
+            (
+                r#"{"transform":{"format":"avif","avif":{"chromaSubsampling":"4:2:2"}}}"#,
+                "unknown variant `4:2:2`",
+            ),
+            (r#"{"capabilities":{"other":1}}"#, "unknown field `other`"),
             (
                 r#"{"transform":{"limits":{"failOn":"none"}}}"#,
                 "unknown field `failOn`",

@@ -410,7 +410,7 @@ export class Pool {
   }
 
   /** Creates a pipeline that processes `input` with this pool's workers. */
-  prepare(input: Input): Pipeline<undefined> {
+  prepare(input: Input): Pipeline<NoOutputFormat> {
     return new Pipeline(this, input)
   }
 
@@ -490,6 +490,14 @@ export function defaultPool(): Pool {
   return globalPool
 }
 
+declare const noOutputFormat: unique symbol
+/**
+ * A `Pipeline`'s output format before `jpeg()`, `png()`, `webp()`, or `gif()` is called. A symbol
+ * (that only exists in the types), not `undefined`, so that `toBuffer()` requires a format even
+ * without `strictNullChecks`.
+ */
+export type NoOutputFormat = typeof noOutputFormat
+
 /**
  * A chainable image processing pipeline, similar to a sharp instance, created by `Pool.prepare()`.
  * Operations always run in this order, regardless of call order: auto-orient, rotate, resize.
@@ -500,7 +508,7 @@ export function defaultPool(): Pool {
  * The types require it before `toBuffer()`, and reject calling a second one. Like the other
  * methods, they modify the pipeline and return it, so use the pipeline they return.
  */
-export class Pipeline<out F extends OutputFormat | undefined = OutputFormat | undefined> {
+export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat | NoOutputFormat> {
   #input: Uint8Array
   #pool: Pool
   #limits: Unchecked<LimitOptions> = {}
@@ -653,22 +661,22 @@ export class Pipeline<out F extends OutputFormat | undefined = OutputFormat | un
     return this
   }
 
-  jpeg(this: Pipeline<undefined>, options?: JpegOptions): Pipeline<'jpeg'> {
+  jpeg(this: Pipeline<NoOutputFormat>, options?: JpegOptions): Pipeline<'jpeg'> {
     this.#output = { format: 'jpeg', jpeg: copyOptions(options) }
     return this as unknown as Pipeline<'jpeg'>
   }
 
-  png(this: Pipeline<undefined>, options?: PngOptions): Pipeline<'png'> {
+  png(this: Pipeline<NoOutputFormat>, options?: PngOptions): Pipeline<'png'> {
     this.#output = { format: 'png', png: copyOptions(options) }
     return this as unknown as Pipeline<'png'>
   }
 
-  webp(this: Pipeline<undefined>, options?: WebpOptions): Pipeline<'webp'> {
+  webp(this: Pipeline<NoOutputFormat>, options?: WebpOptions): Pipeline<'webp'> {
     this.#output = { format: 'webp', webp: copyOptions(options) }
     return this as unknown as Pipeline<'webp'>
   }
 
-  gif(this: Pipeline<undefined>, options?: GifOptions): Pipeline<'gif'> {
+  gif(this: Pipeline<NoOutputFormat>, options?: GifOptions): Pipeline<'gif'> {
     this.#output = { format: 'gif', gif: copyOptions(options) }
     return this as unknown as Pipeline<'gif'>
   }
@@ -684,7 +692,7 @@ export class Pipeline<out F extends OutputFormat | undefined = OutputFormat | un
   toBuffer(
     this: Pipeline<OutputFormat>,
     options: ToBufferOptions & { resolveWithObject: true },
-  ): Promise<{ data: Buffer; info: OutputInfo<NonNullable<F>> }>
+  ): Promise<{ data: Buffer; info: OutputInfo<Exclude<F, NoOutputFormat>> }>
   async toBuffer(
     this: Pipeline<OutputFormat>,
     options: ToBufferOptions = {},

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { Pipeline, SafeImageOptimizationError, defaultPool } from '../dist/index.js'
-import type { InputFormat, OutputFormat, ResizeOptions } from '../dist/index.js'
+import type { InputFormat, NoOutputFormat, OutputFormat, ResizeOptions } from '../dist/index.js'
 import { assertRejectsWithCode, fromRaw, pattern } from './helpers.ts'
 
 const pool = defaultPool()
@@ -56,7 +56,7 @@ describe('argument validation', () => {
         error.message.startsWith(prefix),
     )
 
-  const cases: [string, (p: Pipeline<undefined>) => Pipeline, string?][] = [
+  const cases: [string, (p: Pipeline<NoOutputFormat>) => Pipeline, string?][] = [
     ['resize(0)', (p) => p.resize(0), 'resize.width must be'],
     ['resize(-1)', (p) => p.resize(-1)],
     ['resize(1.5)', (p) => p.resize(1.5)],
@@ -113,7 +113,7 @@ describe('argument validation', () => {
       const input = await png()
       // png() first, so that a missing format can't be the error. The cases that call a format
       // method replace it, which only the types reject.
-      const pipeline = pool.prepare(input).png() as Pipeline as Pipeline<undefined>
+      const pipeline = pool.prepare(input).png() as Pipeline as Pipeline<NoOutputFormat>
       await rejects(() => (call(pipeline) as Pipeline<OutputFormat>).toBuffer(), message)
     })
   }

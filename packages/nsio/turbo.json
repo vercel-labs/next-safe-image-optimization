@@ -30,10 +30,11 @@
       "dependsOn": ["//#format:js:fix"]
     },
     // The end-to-end tests, with the worker or wasm module that they depend on (package.json's
-    // scripts set `NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH` or `..._WASM_PATH` to it). They aren't
+    // scripts set `NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH` or `..._WASM_PATH` to it), and the
+    // thread shim, which is found next to the worker. They aren't
     // cached, so that they always run: turbo doesn't hash the Node.js version, for one.
     "test": {
-      "dependsOn": ["build", "nsio-worker#build"],
+      "dependsOn": ["build", "nsio-worker#build", "nsio-thread-shim#build"],
       "cache": false
     },
     "test:release": {

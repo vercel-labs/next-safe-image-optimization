@@ -10,18 +10,22 @@
     // `panic = "immediate-abort"` (scripts/build-native.mjs), since that needs `RUSTC_BOOTSTRAP` in
     // cargo's environment (which a `command` can't set), so it's slightly larger, and prints panics.
     // A task with a `command` doesn't get the built-in hashing (only the crate's own files), so these
-    // are the files the worker is built from.
+    // are the files the worker is built from. It also builds the thread shim (crates/thread-shim),
+    // which `pnpm test:release` finds next to the worker.
     "build:release": {
       "command": [
         "cargo",
         "build",
         "--package=nsio-worker",
+        "--package=nsio-thread-shim",
         "--locked",
         "--release",
         "--config=../../.cargo/worker-release.toml"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/crates/thread-shim/Cargo.toml",
+        "$TURBO_ROOT$/crates/thread-shim/src/**",
         "$TURBO_ROOT$/crates/core/Cargo.toml",
         "$TURBO_ROOT$/crates/core/src/**",
         "$TURBO_ROOT$/crates/avif-encode/Cargo.toml",
@@ -37,7 +41,8 @@
       ],
       "outputs": [
         "$TURBO_ROOT$/target/release/safe-image-optimization-worker",
-        "$TURBO_ROOT$/target/release/safe-image-optimization-worker.exe"
+        "$TURBO_ROOT$/target/release/safe-image-optimization-worker.exe",
+        "$TURBO_ROOT$/target/release/libnsio_thread_shim.so"
       ]
     }
   }

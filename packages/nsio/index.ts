@@ -41,12 +41,31 @@ export interface PoolOptions {
    * How many processes (or WASM instances) can be used to process requests in parallel. Workers are
    * created lazily. Each worker processes a single image at a time.
    *
-   * In future versions of this library, some codecs may use their own thread pools to process parts
-   * of the same image in parallel, so this is not a hard cap on total parallelism or CPU usage.
+   * Each worker can use up to `maxThreadsPerImage` threads, so the total number of threads can be up
+   * to `maxWorkers * maxThreadsPerImage`.
    *
    * Default: `os.availableParallelism()`
    */
   maxWorkers?: number
+  /**
+   * How many threads each worker may use to encode a single image, including its main thread.
+   * Currently, only AVIF encoding (with `libaom`) uses more than one thread.
+   *
+   * Extra threads make a single image faster, but not throughput when every worker is busy, so this
+   * is mostly useful when `maxWorkers` is lower than the number of CPU cores. AVIF output with more
+   * than one thread can differ slightly from single-threaded output.
+   *
+   * On Linux, each worker starts `maxThreadsPerImage - 1` threads before installing its `seccomp`
+   * filter, which blocks starting any more, so a compromised worker can't use more CPU than this
+   * allows. libaom gets them through a small library that's preloaded into the worker (from the
+   * same package). If it can't be preloaded (like if its path has a space or a colon), workers use
+   * one thread.
+   *
+   * At most 64. Ignored when using WASM.
+   *
+   * Default: `1`
+   */
+  maxThreadsPerImage?: number
   /**
    * The number of images a worker process (or WASM instance) processes, one after another, before
    * it's terminated and replaced.
@@ -376,6 +395,8 @@ function toUint8Array(input: Input): Uint8Array {
 /** Same as `DEFAULT_OUTPUT_BYTES` in `crates/core/src/limits.rs`. */
 const DEFAULT_LIMIT_OUTPUT_BYTES = 128 * 1024 * 1024
 const DEFAULT_LIMIT_PROCESS_MEMORY = 768 * 1024 * 1024
+/** libaom's limit. */
+const MAX_THREADS_PER_IMAGE = 64
 const BACKENDS: readonly BackendName[] = ['native', 'wasm']
 const BACKEND_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND'
 const DISABLE_LIBAVIF_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF'
@@ -393,6 +414,13 @@ export interface InternalRunOptions {
 function createBackend(options: PoolOptions): Backend {
   const maxWorkers =
     optional(options.maxWorkers, (v) => checkInteger('maxWorkers', v, 1)) ?? availableParallelism()
+  const maxThreadsPerImage =
+    optional(options.maxThreadsPerImage, (v) => {
+      if (checkInteger('maxThreadsPerImage', v, 1) > MAX_THREADS_PER_IMAGE) {
+        throw invalid('maxThreadsPerImage', `integer of at most ${MAX_THREADS_PER_IMAGE}`, v)
+      }
+      return v as number
+    }) ?? 1
   const idleTimeoutMs =
     optional(options.idleTimeoutMs, (v) => checkMs('idleTimeoutMs', v)) ?? 10_000
   const memoryLimit =
@@ -449,12 +477,14 @@ function createBackend(options: PoolOptions): Backend {
   const libavifPath = process.env[LIBAVIF_PATH_VARIABLE] || undefined
   return new NativeBackend({
     workerPath: worker.path,
+    threadShim: worker.threadShim,
     libavif: {
       disabled: disableLibAvif || process.env[DISABLE_LIBAVIF_VARIABLE] === '1',
       homebrew: process.env[DISABLE_LIBAVIF_HOMEBREW_VARIABLE] !== '1',
       path: libavifPath === undefined ? undefined : resolve(libavifPath),
     },
     maxWorkers,
+    maxThreadsPerImage,
     idleTimeoutMs,
     replaceWorkerAfter: replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1),
     memoryLimit,

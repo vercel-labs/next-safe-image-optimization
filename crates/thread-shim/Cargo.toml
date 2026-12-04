@@ -1,0 +1,16 @@
+[package]
+name = "nsio-thread-shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# `libnsio_thread_shim.so`, which `packages/nsio/native.ts` preloads into glibc Linux workers (see
+# src/lib.rs). Nothing depends on it as a crate.
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = { version = "0.2.190", default-features = false }

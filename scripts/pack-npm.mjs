@@ -6,7 +6,9 @@
 //   They aren't in its package.json, so installing this repo doesn't need them to be published.
 // - `@next/safe-image-optimization-<platform>`: the worker binary that CI built for the platform
 //   (`safe-image-optimization-worker.<platform>`, from scripts/build-native.mjs), with `os`, `cpu`,
-//   and `libc` fields, so package managers only install the one that matches.
+//   and `libc` fields, so package managers only install the one that matches. glibc Linux packages
+//   also have the thread shim (`safe-image-optimization-thread-shim.<platform>.so`, from the same
+//   script), as `libnsio_thread_shim.so`.
 // - `@next/safe-image-optimization-wasm32`: `safe-image-optimization.wasm`, from
 //   `target/wasm32-wasip1/release/nsio_wasm.wasm` (scripts/build-wasm.mjs).
 // - `@next/safe-image-optimization-{freebsd,webcontainers}-wasm`: the same, with `os` or `cpu`
@@ -39,6 +41,8 @@ const packageDir = join(root, 'packages', 'nsio')
 const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'))
 const NOTICES = 'THIRD-PARTY-NOTICES.txt'
 const WASM_FILE = 'safe-image-optimization.wasm'
+/** The name that packages/nsio/native.ts looks for next to a local worker build, too. */
+const THREAD_SHIM = 'libnsio_thread_shim.so'
 const main = `[\`${pkg.name}\`](https://www.npmjs.com/package/${pkg.name})`
 
 /** The fields that every package shares with the main one. */
@@ -60,6 +64,8 @@ const packages = TARGETS.map((target) => {
   const name = platform(target)
   const [os, cpu, abi] = name.split('-')
   const binary = `safe-image-optimization-worker.${name}${os === 'win32' ? '.exe' : ''}`
+  // glibc Linux workers preload it to encode with more than one thread (packages/nsio/native.ts).
+  const threadShim = os === 'linux' && abi === 'gnu' ? THREAD_SHIM : undefined
   const packageName = `${pkg.name}-${name}`
   const description = `The ${name} worker binary for ${pkg.name}.`
   optionalDependencies[packageName] = pkg.version
@@ -75,15 +81,27 @@ const packages = TARGETS.map((target) => {
       cpu: [cpu],
       ...(os === 'linux' ? { libc: [abi === 'musl' ? 'musl' : 'glibc'] } : {}),
       main: 'index.js',
-      files: ['index.js', binary, NOTICES],
+      files: ['index.js', binary, ...(threadShim ? [threadShim] : []), NOTICES],
       // Yarn PnP can't spawn a binary from inside a zip archive.
       preferUnplugged: true,
     },
     files: {
-      // Tracers follow the literal require in native.ts into this entry point. The static path
-      // and existsSync reference let @vercel/nft and Turbopack include the executable as an asset,
-      // alongside the package metadata, without trying to load the binary as JavaScript.
-      'index.js': `const { join } = require('node:path')
+      // Tracers follow the literal require in native.ts into this entry point. The static paths
+      // and existsSync references let @vercel/nft and Turbopack include the files as assets,
+      // alongside the package metadata, without trying to load the binaries as JavaScript.
+      'index.js': threadShim
+        ? `const { join } = require('node:path')
+const { existsSync } = require('node:fs')
+
+// Keep these paths static so @vercel/nft and Turbopack include them in standalone output.
+const worker = join(__dirname, '${binary}')
+const threadShim = join(__dirname, '${threadShim}')
+if (!existsSync(worker) || !existsSync(threadShim)) {
+  throw new Error('Missing safe-image-optimization worker')
+}
+module.exports = { worker, threadShim }
+`
+        : `const { join } = require('node:path')
 const { existsSync } = require('node:fs')
 
 // Keep this path static so @vercel/nft and Turbopack include the worker in standalone output.
@@ -91,13 +109,21 @@ const worker = join(__dirname, '${binary}')
 if (!existsSync(worker)) {
   throw new Error('Missing safe-image-optimization worker')
 }
-module.exports = worker
+module.exports = { worker }
 `,
       [binary]: {
         from: join(packageDir, binary),
         executable: true,
         hint: `Build it with scripts/build-native.mjs --target ${target}.`,
       },
+      ...(threadShim
+        ? {
+            [threadShim]: {
+              from: join(packageDir, `safe-image-optimization-thread-shim.${name}.so`),
+              hint: `Build it with scripts/build-native.mjs --target ${target}.`,
+            },
+          }
+        : {}),
       'README.md': `# ${packageName}\n\n${description} Install ${main} instead, which depends on it.\n`,
       'license.md': license,
     },

@@ -35,6 +35,10 @@ When it's unsupported, `message` explains the failure (such as each path the loa
 - **`'MISSING_SYMBOL'`** or **`'UNSUPPORTED_VERSION'`**: The loaded library isn't a compatible `libavif` 1.x build.
 - **`'NO_AOM_ENCODER'`**: `libavif` wasn't built with `libaom`, the only AV1 encoder that works in the worker sandbox.
 
+## Threads
+
+AVIF encoding is single-threaded by default. The `maxThreadsPerImage` pool option lets `libaom` encode each image on several threads, which makes each image faster (about 2.4x with 4 threads on a 4 MP image), at the cost of more CPU per worker. Output with more than one thread differs slightly from single-threaded output, but is the same for any number of threads above one. On Linux, the threads are started before the worker's `seccomp` filter, which blocks starting any more (see [Safety](safety.md)).
+
 ## Configuration
 
 By default, workers use the platform's default library search path. Workers run with a cleared environment (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, and `PATH` are not inherited). A `Pool` reads the following settings when it is created:

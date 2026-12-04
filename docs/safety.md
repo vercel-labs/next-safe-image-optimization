@@ -14,7 +14,9 @@ Most image-parsing vulnerabilities occur while decoding untrusted input. Every s
 
 C libraries (`libwebp` for lossy WebP, `mozjpeg` when `mozjpeg: true` is enabled, and the system's [`libavif`](avif.md) for AVIF) are only used for encoding, where the input is already validated pixel data produced by this library.
 
-Native workers try to load `libavif` at startup, before installing `seccomp` on Linux. When the fork server is enabled, it loads `libavif` before forking. The safety model treats the application's working directory, native library search paths, and worker configuration as trusted. Only `libaom` is used for encoding, because `rav1e` and `SVT-AV1` spawn threads that `seccomp` blocks.
+Native workers try to load `libavif` at startup, before installing `seccomp` on Linux. When the fork server is enabled, it loads `libavif` before forking. The safety model treats the application's working directory, native library search paths, and worker configuration as trusted. Only `libaom` is used for encoding, because `rav1e` and `SVT-AV1` start as many threads as there are CPU cores, and `seccomp` blocks starting threads.
+
+With the `maxThreadsPerImage` pool option above 1, `libaom` encodes each AVIF image on several threads. On Linux, each worker starts `maxThreadsPerImage - 1` threads before installing its `seccomp` filter, which still blocks starting any more, so even a compromised worker can't use more threads (or CPU cores) than that. `libaom` gets those threads through a small library that ships next to the worker and is preloaded into it (`LD_PRELOAD`), whose `pthread_create` hands out the worker's threads instead of starting new ones. If it can't be preloaded (for example, if its path contains a space or a colon), workers encode on one thread.
 
 ## Process isolation
 

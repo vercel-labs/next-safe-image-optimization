@@ -2,6 +2,8 @@
 //! worker loads it at startup (`init_avif`), before its sandbox is on. Decoding never uses it (see
 //! `decode/avif.rs`).
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use image::DynamicImage;
 use nsio_avif_encode::{Image, Layout, Options, Subsampling};
 
@@ -29,6 +31,15 @@ impl Default for AvifSpec {
             lossless: false,
         }
     }
+}
+
+static MAX_THREADS: AtomicU32 = AtomicU32::new(1);
+
+/// How many threads libaom may use for each image (the `maxThreadsPerImage` pool option). The
+/// worker sets this at startup, and on Linux, starts the threads before its sandbox (see
+/// `crates/worker/src/thread_pool.rs`). The wasm module can't start threads, so it never calls this.
+pub fn set_max_threads_per_image(threads: u32) {
+    MAX_THREADS.store(threads.max(1), Ordering::Relaxed);
 }
 
 /// AV1's largest frame.
@@ -60,6 +71,7 @@ pub fn encode(img: DynamicImage, spec: &AvifSpec) -> Result<(Vec<u8>, u8)> {
             Subsampling::Yuv444
         },
         lossless: spec.lossless,
+        max_threads: MAX_THREADS.load(Ordering::Relaxed),
     };
     let data = avif
         .encode(&image, &options)

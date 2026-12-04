@@ -568,6 +568,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nsio-thread-shim"
+version = "0.0.5"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nsio-wasm"
 version = "0.0.5"
 dependencies = [

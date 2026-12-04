@@ -3,6 +3,7 @@ node_modules
 /packages/nsio/dist
 /packages/nsio/test/*.js
 /packages/nsio/safe-image-optimization-worker.*
+/packages/nsio/safe-image-optimization-thread-shim.*
 *.wasm
 *.tgz
 .turbo

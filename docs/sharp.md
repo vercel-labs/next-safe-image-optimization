@@ -22,7 +22,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 
 ## Operations
 
-- **Resizing:** `resize()` always behaves like sharp's default `fit: 'cover'` with centered cropping (`position: 'centre'`). Other `fit` modes, crop positions, and background colors are not supported. Supported resampling `kernel` values are `nearest`, `linear`, `cubic`, and `lanczos3`. Because resizing uses the `fast_image_resize` crate rather than libvips, output pixels differ slightly and resizing is slower.
+- **Resizing:** `resize()` only takes a single options object (`resize({ width, height })`), not sharp's positional `resize(width, height, options)` form. It always behaves like sharp's default `fit: 'cover'` with centered cropping (`position: 'centre'`). Other `fit` modes, crop positions, and background colors are not supported. Supported resampling `kernel` values are `nearest`, `linear`, `cubic`, and `lanczos3`. Because resizing uses the `fast_image_resize` crate rather than libvips, output pixels differ slightly and resizing is slower.
 - **Rotation:** `rotate(angle)` only supports multiples of 90°. Unlike sharp, `rotate()` without an angle throws a `TypeError` instead of auto-orienting; use `autoOrient()`, which always runs before `rotate(angle)`.
 - **Other operations:** Operations that Next.js does not use—such as `extract`, `flip`, `flop`, `blur`, `sharpen`, `composite`, `flatten`, and `trim`—are not included.
 

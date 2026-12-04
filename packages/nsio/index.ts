@@ -105,11 +105,12 @@ export interface PoolOptions {
 
 /**
  * Always like sharp's default `fit: 'cover'`, with the default `position: 'centre'`: the aspect
- * ratio is kept, and with both a width and a height, the excess is cropped, centered.
+ * ratio is kept, and with both a width and a height, the excess is cropped, centered. Without one
+ * of them, it's computed from the aspect ratio.
  */
 export interface ResizeOptions {
-  width?: number | null
-  height?: number | null
+  width?: number
+  height?: number
   /** Default: `'lanczos3'`. */
   kernel?: Kernel
   withoutEnlargement?: boolean
@@ -643,21 +644,17 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
     return this
   }
 
-  resize(width?: number | null, height?: number | null, options?: ResizeOptions): this
-  resize(options: ResizeOptions): this
-  resize(
-    widthOrOptions?: number | null | ResizeOptions,
-    height?: number | null,
-    options?: ResizeOptions,
-  ): this {
-    if (widthOrOptions !== null && typeof widthOrOptions === 'object') {
-      this.#resize = copyOptions(widthOrOptions)
-    } else {
-      const resize = copyOptions(options)
-      resize.width = widthOrOptions ?? resize.width
-      resize.height = height ?? resize.height
-      this.#resize = resize
+  /**
+   * Unlike sharp's, this only takes an options object: `resize({ width: 640 })`, not
+   * `resize(640)`. Calling it again replaces the options.
+   */
+  resize(options: ResizeOptions): this {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw invalidOptions(
+        `resize() requires an options object, like resize({ width, height }), but received ${String(options)}`,
+      )
     }
+    this.#resize = { ...options }
     return this
   }
 

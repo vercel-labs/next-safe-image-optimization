@@ -24,7 +24,7 @@ const output = await defaultPool()
   .limitInputPixels(268402689)
   .timeoutMs(10_000)
   .autoOrient() // using EXIF metadata
-  .resize(640, null, { withoutEnlargement: true })
+  .resize({ width: 640, withoutEnlargement: true })
   .webp({ quality: 75 }) // also supports `.jpeg()`, `.png()`, and `.gif()`
   .toBuffer({ signal: request.signal }) // abort if the client disconnects
 ```
@@ -65,9 +65,9 @@ Rotates the image clockwise by `angle` degrees, which must be a multiple of 90 (
 
 Ignores EXIF orientation unless `.autoOrient()` is also called (which runs first).
 
-### `.resize(width, height, [options])`
+### `.resize({ width, height, ... })`
 
-Resizes the image while preserving its aspect ratio. You can also pass a single options object (`.resize({ width, height, ... })`), or pass `null`/`undefined` for either dimension to compute it from the aspect ratio.
+Resizes the image while preserving its aspect ratio. Omit either dimension to compute it from the aspect ratio.
 
 If both `width` and `height` are given, the image is scaled to cover the target dimensions and cropped from the center. This is equivalent to [sharp's default `fit: 'cover'` and `position: 'centre'`][sharp-resize].
 
@@ -282,7 +282,7 @@ You can use the [`await using` syntax] to close the pool at the end of a scope.
 async function encodeManyWithNewPool(inputImages) {
   await using pool = new Pool()
   return await Promise.all(
-    inputImages.map((input) => pool.prepare(input).resize(640).webp().toBuffer()),
+    inputImages.map((input) => pool.prepare(input).resize({ width: 640 }).webp().toBuffer()),
   )
   // pool is closed when it leaves the scope
 }

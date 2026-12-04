@@ -192,12 +192,12 @@ describe('svg', () => {
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
     )
     for (const [width, height] of [
-      [500, null],
-      [7, null],
+      [500, undefined],
+      [7, undefined],
       [300, 120],
     ] as const) {
-      const ours = await svg(input).resize(width, height).png().toBuffer()
-      const theirs = await sharp(input).resize(width, height).png().toBuffer()
+      const ours = await svg(input).resize({ width, height }).png().toBuffer()
+      const theirs = await sharp(input).resize({ width, height }).png().toBuffer()
       // Edges would be blurry if we rasterized at 10x10 and then upscaled.
       await assertSimilar(ours, theirs, 1, 4)
     }
@@ -240,9 +240,9 @@ describe('svg', () => {
 
   test('limitInputPixels applies to the rendered size', async () => {
     const input = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
-    await svg(input).limitInputPixels(400).resize(20).png().toBuffer()
+    await svg(input).limitInputPixels(400).resize({ width: 20 }).png().toBuffer()
     await assertRejectsWithCode(
-      svg(input).limitInputPixels(400).resize(30).png().toBuffer(),
+      svg(input).limitInputPixels(400).resize({ width: 30 }).png().toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
   })

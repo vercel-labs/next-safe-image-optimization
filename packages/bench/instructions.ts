@@ -88,7 +88,7 @@ async function buildRequests(): Promise<Case[]> {
     const fixture = await buildFixture(spec)
     for (const [format, options] of Object.entries(FORMATS)) {
       // What `toBuffer()` in `packages/nsio/index.ts` sends for
-      // `pool.prepare(input).autoOrient().resize(width).<format>(options)`.
+      // `pool.prepare(input).autoOrient().resize({ width }).<format>(options)`.
       const json = Buffer.from(
         JSON.stringify({
           transform: {

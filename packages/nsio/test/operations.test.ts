@@ -9,9 +9,9 @@ const photo = () => fromRaw(pattern(400, 300)).png().toBuffer()
 
 // Always sharp's default `fit: 'cover'` and `position: 'centre'`.
 describe('resize matches sharp', () => {
-  const cases: [number | null, number | null][] = [
-    [200, null],
-    [null, 100],
+  const cases: [number | undefined, number | undefined][] = [
+    [200, undefined],
+    [undefined, 100],
     [100, 100],
     [500, 100],
     [100, 500],
@@ -26,11 +26,11 @@ describe('resize matches sharp', () => {
         const input = await photo()
         const ours = await pool
           .prepare(input)
-          .resize(width, height, options)
+          .resize({ width, height, ...options })
           .png()
           .toBuffer({ resolveWithObject: true })
         const theirs = await sharp(input)
-          .resize(width, height, options)
+          .resize({ width, height, ...options })
           .png()
           .toBuffer({ resolveWithObject: true })
         assert.deepEqual(
@@ -50,12 +50,12 @@ describe('resize matches sharp', () => {
     const ours = await pool
       .prepare(input)
       .autoOrient()
-      .resize(8, 6)
+      .resize({ width: 8, height: 6 })
       .jpeg({ quality: 70 })
       .toBuffer({ resolveWithObject: true })
     const theirs = await sharp(input)
       .rotate()
-      .resize(8, 6)
+      .resize({ width: 8, height: 6 })
       .jpeg({ quality: 70 })
       .toBuffer({ resolveWithObject: true })
     assert.deepEqual([ours.info.width, ours.info.height], [theirs.info.width, theirs.info.height])
@@ -66,30 +66,20 @@ describe('resize matches sharp', () => {
     const input = await photo()
     const ours = await pool
       .prepare(input)
-      .resize(100, 100, { withoutReduction: true })
+      .resize({ width: 100, height: 100, withoutReduction: true })
       .jpeg()
       .toBuffer({ resolveWithObject: true })
     const theirs = await sharp(input)
-      .resize(100, 100, { withoutReduction: true })
+      .resize({ width: 100, height: 100, withoutReduction: true })
       .toBuffer({ resolveWithObject: true })
     assert.deepEqual([ours.info.width, ours.info.height], [theirs.info.width, theirs.info.height])
-  })
-
-  test('resize(options) form', async () => {
-    const input = await photo()
-    const { info } = await pool
-      .prepare(input)
-      .resize({ width: 50 })
-      .jpeg()
-      .toBuffer({ resolveWithObject: true })
-    assert.deepEqual([info.width, info.height], [50, 38])
   })
 
   for (const kernel of ['nearest', 'linear', 'cubic', 'lanczos3'] as const) {
     test(`kernel ${kernel}`, async () => {
       const input = await photo()
-      const ours = await pool.prepare(input).resize(123, null, { kernel }).png().toBuffer()
-      const theirs = await sharp(input).resize(123, null, { kernel }).png().toBuffer()
+      const ours = await pool.prepare(input).resize({ width: 123, kernel }).png().toBuffer()
+      const theirs = await sharp(input).resize({ width: 123, kernel }).png().toBuffer()
       await assertSimilar(ours, theirs, kernel === 'nearest' ? 10 : 6)
     })
   }
@@ -99,8 +89,8 @@ describe('resize matches sharp', () => {
     const input = await fromRaw(pattern(400, 300, 4))
       .png()
       .toBuffer()
-    const ours = await pool.prepare(input).resize(77).png().toBuffer()
-    const theirs = await sharp(input).resize(77).png().toBuffer()
+    const ours = await pool.prepare(input).resize({ width: 77 }).png().toBuffer()
+    const theirs = await sharp(input).resize({ width: 77 }).png().toBuffer()
     await assertSimilar(ours, theirs, 4, 4)
   })
 
@@ -110,7 +100,7 @@ describe('resize matches sharp', () => {
       pool
         .prepare(input)
         .limitAllocatorMemoryBytes(1024 * 1024)
-        .resize(1000, 1000)
+        .resize({ width: 1000, height: 1000 })
         .jpeg()
         .toBuffer(),
       (error: { code?: string }) => error.code === 'ERR_LIMIT_EXCEEDED',
@@ -147,8 +137,13 @@ describe('orientation matches sharp', () => {
         .withMetadata({ orientation })
         .jpeg({ quality: 95 })
         .toBuffer()
-      const ours = await pool.prepare(input).autoOrient().resize(50, 30).png().toBuffer()
-      const theirs = await sharp(input).rotate().resize(50, 30).png().toBuffer()
+      const ours = await pool
+        .prepare(input)
+        .autoOrient()
+        .resize({ width: 50, height: 30 })
+        .png()
+        .toBuffer()
+      const theirs = await sharp(input).rotate().resize({ width: 50, height: 30 }).png().toBuffer()
       await assertSimilar(ours, theirs, 8)
     })
   }

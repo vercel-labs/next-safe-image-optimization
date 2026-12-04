@@ -154,7 +154,7 @@ describe('limits', () => {
       pool
         .prepare(input)
         .limitAllocatorMemoryBytes(96 * 1024 * 1024)
-        .resize(3_000_000)
+        .resize({ width: 3_000_000 })
         .png()
         .toBuffer(),
       // Checked before resizing, not by the allocator.
@@ -449,7 +449,7 @@ describe('malformed input never crashes or panics', () => {
           await pool
             .prepare(input)
             .allowInputFormats(Object.values(InputFormat))
-            .resize(32)
+            .resize({ width: 32 })
             .png()
             .toBuffer()
         } catch (error) {
@@ -566,7 +566,7 @@ describe('concurrency', () => {
       Array.from({ length: 32 }, (_, i) =>
         pool
           .prepare(input)
-          .resize(10 + i)
+          .resize({ width: 10 + i })
           .webp()
           .toBuffer({ resolveWithObject: true }),
       ),

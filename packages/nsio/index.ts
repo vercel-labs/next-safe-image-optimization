@@ -190,7 +190,7 @@ export interface ToBufferOptions extends MetadataOptions {
 /**
  * `SafeImageOptimizationError`'s codes:
  * - `ERR_UNSUPPORTED_FORMAT`: the input's format isn't supported, or isn't allowed by
- *   `allowInputFormats()`, or the output format isn't supported.
+ *   `allowInputFormats()`.
  * - `ERR_ANIMATED`: the input is animated, with `animated('reject')`.
  * - `ERR_LIMIT_EXCEEDED`: the image exceeded `limitInputPixels()`, `limitAllocatorMemoryBytes()`, or
  *   `limitOutputBytes()`.
@@ -346,7 +346,7 @@ function createBackend(options: PoolOptions): Backend {
     if ('mismatched' in found) {
       throw unavailable(
         `${context}${found.mismatched} doesn't match this package's version. Install ` +
-        `${WASM_PACKAGE}@${VERSION} to use the wasm backend.`,
+          `${WASM_PACKAGE}@${VERSION} to use the wasm backend.`,
       )
     }
     return new WasmBackend({

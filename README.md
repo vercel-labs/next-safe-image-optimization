@@ -57,7 +57,7 @@ Operations always run in the same order regardless of call order: `.autoOrient()
 
 ### `.autoOrient()`
 
-Rotates and flips the image using its EXIF orientation metadata.
+Rotates and flips the image based on its EXIF orientation metadata. This is a no-op if orientation metadata is missing.
 
 ### `.rotate(angle)`
 

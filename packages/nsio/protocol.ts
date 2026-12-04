@@ -35,6 +35,11 @@ export type RequestKind = keyof RequestOptions
 export interface RunOptions {
   /** The request's kind, which a successful response must match. */
   kind: RequestKind
+  /**
+   * The format a successful transform response must have: the request's `format`, which the worker
+   * validates.
+   */
+  outputFormat?: unknown
   /** Wall time, starting when a worker picks up the request. Omit to wait indefinitely. */
   timeoutMs?: number
   /**

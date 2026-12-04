@@ -1,22 +1,19 @@
 use crate::color;
-use crate::decode::{self, Header, InputFormat};
-use crate::encode::{
-    self, Encoded, GifSpec, JpegSpec, OutputFormat, OutputSpec, PngSpec, WebpSpec,
-};
-use crate::error::{Error, Result};
+use crate::decode::{self, Header};
+use crate::encode::{self, Encoded, OutputFormat, OutputSpec};
+use crate::error::Result;
 use crate::limits::Limits;
 use crate::ops::{self, ResizeSpec};
 use crate::orientation::Transform;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Pipeline {
     pub limits: Limits,
     pub auto_orient: bool,
     /// Clockwise, a multiple of 90. Applied after auto-orientation.
     pub rotate: i32,
     pub resize: Option<ResizeSpec>,
-    /// `None` uses the input format, with default options.
-    pub output: Option<OutputSpec>,
+    pub output: OutputSpec,
 }
 
 pub struct Output {
@@ -36,11 +33,6 @@ pub fn run(input: Vec<u8>, pipeline: &Pipeline, on_decoded: impl FnOnce()) -> Re
     drop(input);
     on_decoded();
 
-    let output = match &pipeline.output {
-        Some(spec) => spec.clone(),
-        None => default_output(decoded.header.format)?,
-    };
-
     let mut transform = Transform::IDENTITY;
     if pipeline.auto_orient {
         transform = Transform::from_orientation(decoded.header.orientation);
@@ -57,27 +49,11 @@ pub fn run(input: Vec<u8>, pipeline: &Pipeline, on_decoded: impl FnOnce()) -> Re
     }
     img.apply_orientation(transform.to_orientation());
 
-    let encoded = encode::encode(img, &output, &pipeline.limits)?;
+    let encoded = encode::encode(img, &pipeline.output, &pipeline.limits)?;
     pipeline.limits.check_output_bytes(encoded.data.len())?;
     Ok(Output {
         encoded,
-        format: output.format(),
-    })
-}
-
-fn default_output(format: InputFormat) -> Result<OutputSpec> {
-    Ok(match format {
-        InputFormat::Jpeg => OutputSpec::Jpeg(JpegSpec::default()),
-        // Like sharp.
-        InputFormat::Png | InputFormat::Svg => OutputSpec::Png(PngSpec::default()),
-        InputFormat::Webp => OutputSpec::Webp(WebpSpec::default()),
-        InputFormat::Gif => OutputSpec::Gif(GifSpec::default()),
-        InputFormat::Tiff | InputFormat::Avif => {
-            return Err(Error::UnsupportedFormat(format!(
-                "{} output is not supported, choose an output format explicitly",
-                format.name().to_uppercase()
-            )));
-        }
+        format: pipeline.output.format(),
     })
 }
 

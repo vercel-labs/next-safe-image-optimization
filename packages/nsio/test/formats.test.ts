@@ -82,23 +82,14 @@ describe('decodes and re-encodes every format', () => {
   }
 })
 
-describe('output format defaults to the input format', () => {
-  for (const name of ['baseline jpeg', 'png', 'lossy webp', 'gif'] as const) {
-    test(name, async () => {
-      const input = await inputs[name]()
-      const output = await pool.prepare(input).toBuffer()
-      assert.equal(formatOf(output), formatOf(input))
-    })
-  }
-
-  for (const name of ['tiff', 'avif'] as const) {
-    test(`${name} has no default output format`, async () => {
-      await assertRejectsWithCode(
-        pool.prepare(await inputs[name]()).toBuffer(),
-        'ERR_UNSUPPORTED_FORMAT',
-      )
-    })
-  }
+test('an output format is required', async () => {
+  const pipeline = pool.prepare(await inputs.png())
+  // @ts-expect-error -- The types require one too.
+  await assert.rejects(pipeline.toBuffer(), {
+    name: 'TypeError',
+    code: 'ERR_INVALID_OPTIONS',
+    message: /an output format is required/,
+  })
 })
 
 describe('alpha', () => {
@@ -188,9 +179,9 @@ describe('svg', () => {
     )
   })
 
-  test('renders like sharp, with png as the default output', async () => {
+  test('renders like sharp', async () => {
     const input = await ogImage()
-    const { data, info } = await svg(input).toBuffer({ resolveWithObject: true })
+    const { data, info } = await svg(input).png().toBuffer({ resolveWithObject: true })
     assert.equal(info.format, 'png')
     assert.deepEqual([info.width, info.height, info.channels], [120, 63, 4])
     await assertSimilar(data, await sharp(input).png().toBuffer(), 3, 4)

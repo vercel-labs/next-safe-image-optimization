@@ -116,7 +116,7 @@ export interface TransformOptions {
 	/** Clockwise degrees, a multiple of 90. */
 	rotate?: number;
 	resize?: ResizeOptions;
-	/** Defaults to the input format. */
+	/** Required. Optional here only so that a missing format gets a clearer error than serde's. */
 	format?: `${OutputFormat}`;
 	jpeg?: JpegOptions;
 	png?: PngOptions;

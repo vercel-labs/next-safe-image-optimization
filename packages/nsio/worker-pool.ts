@@ -45,6 +45,7 @@ export interface WorkerEvents {
 }
 
 interface PendingJob extends Job {
+  readonly outputFormat?: unknown
   readonly timeoutMs?: number
   readonly decodeTimeoutMs?: number
   /** Only the first call does anything. */
@@ -97,7 +98,7 @@ export abstract class WorkerPool<W extends PoolWorker> implements Backend {
   run(
     input: Uint8Array,
     options: string,
-    { kind, timeoutMs, decodeTimeoutMs, maxResponseBytes, signal }: RunOptions,
+    { kind, outputFormat, timeoutMs, decodeTimeoutMs, maxResponseBytes, signal }: RunOptions,
   ): Promise<RunResult> {
     if (this.#closing !== undefined) {
       return Promise.resolve({ error: POOL_CLOSED })
@@ -108,6 +109,7 @@ export abstract class WorkerPool<W extends PoolWorker> implements Backend {
       const job: PendingJob = {
         frame,
         kind,
+        outputFormat,
         timeoutMs,
         decodeTimeoutMs,
         maxResponseBytes,
@@ -288,6 +290,10 @@ export abstract class WorkerPool<W extends PoolWorker> implements Backend {
     }
     if (response.kind === 'transform' && !slot.decoded) {
       this.#invalid(slot, 'a transform response before the decoded event')
+      return
+    }
+    if (response.kind === 'transform' && response.info.format !== job.outputFormat) {
+      this.#invalid(slot, `${response.info.format} output, but the request was for another format`)
       return
     }
     clearTimeout(slot.timer)

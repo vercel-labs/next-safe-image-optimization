@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { Pipeline, SafeImageOptimizationError, defaultPool } from '../dist/index.js'
-import type { InputFormat, ResizeOptions } from '../dist/index.js'
+import type { InputFormat, NoOutputFormat, OutputFormat, ResizeOptions } from '../dist/index.js'
 import { assertRejectsWithCode, fromRaw, pattern } from './helpers.ts'
 
 const pool = defaultPool()
@@ -29,7 +29,7 @@ describe('input', () => {
       new DataView(padded.buffer, 5, buffer.length),
     ]
     for (const input of inputs) {
-      const { info } = await pool.prepare(input).toBuffer({ resolveWithObject: true })
+      const { info } = await pool.prepare(input).png().toBuffer({ resolveWithObject: true })
       assert.deepEqual([info.width, info.height], [40, 30])
     }
   })
@@ -56,7 +56,7 @@ describe('argument validation', () => {
         error.message.startsWith(prefix),
     )
 
-  const cases: [string, (p: Pipeline) => Pipeline, string?][] = [
+  const cases: [string, (p: Pipeline<NoOutputFormat>) => Pipeline, string?][] = [
     ['resize(0)', (p) => p.resize(0), 'resize.width must be'],
     ['resize(-1)', (p) => p.resize(-1)],
     ['resize(1.5)', (p) => p.resize(1.5)],
@@ -111,7 +111,10 @@ describe('argument validation', () => {
   for (const [name, call, message] of cases) {
     test(name, async () => {
       const input = await png()
-      await rejects(() => call(pool.prepare(input)).toBuffer(), message)
+      // png() first, so that a missing format can't be the error. The cases that call a format
+      // method replace it, which only the types reject.
+      const pipeline = pool.prepare(input).png() as Pipeline as Pipeline<NoOutputFormat>
+      await rejects(() => (call(pipeline) as Pipeline<OutputFormat>).toBuffer(), message)
     })
   }
 
@@ -138,7 +141,7 @@ describe('argument validation', () => {
   test('options are copied when passed', async () => {
     const input = await png()
     const options: ResizeOptions = { width: 20 }
-    const pipeline = pool.prepare(input).resize(options)
+    const pipeline = pool.prepare(input).resize(options).png()
     options.kernel = 'invalid' as never
     const { info } = await pipeline.toBuffer({ resolveWithObject: true })
     assert.equal(info.width, 20)
@@ -148,11 +151,11 @@ describe('argument validation', () => {
 describe('allowInputFormats', () => {
   test('rejects other formats before decoding', async () => {
     const input = await png()
-    await pool.prepare(input).allowInputFormats(['png']).toBuffer()
+    await pool.prepare(input).allowInputFormats(['png']).png().toBuffer()
     await pool.prepare(input).allowInputFormats(['jpeg', 'png']).metadata()
     for (const formats of [['jpeg'], ['jpeg', 'webp', 'svg']] as InputFormat[][]) {
       await assertRejectsWithCode(
-        pool.prepare(input).allowInputFormats(formats).toBuffer(),
+        pool.prepare(input).allowInputFormats(formats).png().toBuffer(),
         'ERR_UNSUPPORTED_FORMAT',
       )
       await assertRejectsWithCode(
@@ -183,19 +186,23 @@ describe('output', () => {
       .toBuffer({ resolveWithObject: true })
     assert.ok(Buffer.isBuffer(data))
     assert.deepEqual(info, { format: 'webp', width: 20, height: 15, channels: 4 })
+    // Typed as the requested format.
+    const format: 'webp' = info.format
+    assert.equal(format, 'webp')
   })
 
-  test('the last output format wins', async () => {
-    const { info } = await pool
-      .prepare(await png())
-      .jpeg()
-      .gif()
-      .toBuffer({ resolveWithObject: true })
+  test('the last output format wins at runtime', async () => {
+    const pipeline = pool.prepare(await png()).jpeg()
+    // @ts-expect-error -- The types only allow one.
+    const { info } = await pipeline.gif().toBuffer({ resolveWithObject: true })
     assert.equal(info.format, 'gif')
   })
 
   test('pipelines can be reused', async () => {
-    const pipeline = pool.prepare(await png()).resize(10)
+    const pipeline = pool
+      .prepare(await png())
+      .resize(10)
+      .png()
     const [a, b] = await Promise.all([pipeline.toBuffer(), pipeline.toBuffer()])
     assert.deepEqual(a, b)
   })
@@ -203,6 +210,7 @@ describe('output', () => {
   test('errors are SafeImageOptimizationErrors with a code', async () => {
     const error = await pool
       .prepare(Buffer.from('not an image'))
+      .png()
       .toBuffer()
       .catch((e: unknown) => e)
     assert.ok(error instanceof SafeImageOptimizationError)

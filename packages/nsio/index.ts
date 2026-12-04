@@ -152,8 +152,9 @@ export interface GifOptions {
   effort?: number
 }
 
-export interface OutputInfo {
-  format: OutputFormat
+// make sure any changes to OutputInfo is documented in the repo's README.md
+export interface OutputInfo<F extends OutputFormat = OutputFormat> {
+  format: F
   width: number
   height: number
   channels: number
@@ -189,7 +190,7 @@ export interface ToBufferOptions extends MetadataOptions {
 /**
  * `SafeImageOptimizationError`'s codes:
  * - `ERR_UNSUPPORTED_FORMAT`: the input's format isn't supported, or isn't allowed by
- *   `allowInputFormats()`, or the output format isn't supported.
+ *   `allowInputFormats()`.
  * - `ERR_ANIMATED`: the input is animated, with `animated('reject')`.
  * - `ERR_LIMIT_EXCEEDED`: the image exceeded `limitInputPixels()`, `limitAllocatorMemoryBytes()`, or
  *   `limitOutputBytes()`.
@@ -409,7 +410,7 @@ export class Pool {
   }
 
   /** Creates a pipeline that processes `input` with this pool's workers. */
-  prepare(input: Input): Pipeline {
+  prepare(input: Input): Pipeline<NoOutputFormat> {
     return new Pipeline(this, input)
   }
 
@@ -448,6 +449,8 @@ export class Pool {
     }
     const result = await this.#backend.run(input, encodeOptions({ [kind]: options }), {
       kind,
+      outputFormat:
+        kind === 'transform' ? (options as Unchecked<TransformOptions>).format : undefined,
       timeoutMs,
       decodeTimeoutMs,
       maxResponseBytes: maxResponseBytes(limitOutputBytes ?? DEFAULT_LIMIT_OUTPUT_BYTES),
@@ -487,13 +490,25 @@ export function defaultPool(): Pool {
   return globalPool
 }
 
+declare const noOutputFormat: unique symbol
+/**
+ * A `Pipeline`'s output format before `jpeg()`, `png()`, `webp()`, or `gif()` is called. A symbol
+ * (that only exists in the types), not `undefined`, so that `toBuffer()` requires a format even
+ * without `strictNullChecks`.
+ */
+export type NoOutputFormat = typeof noOutputFormat
+
 /**
  * A chainable image processing pipeline, similar to a sharp instance, created by `Pool.prepare()`.
  * Operations always run in this order, regardless of call order: auto-orient, rotate, resize.
  *
  * A pipeline can process its input more than once (e.g. `metadata()`, then `toBuffer()`).
+ *
+ * `F` is the output format, set by calling exactly one of `jpeg()`, `png()`, `webp()`, or `gif()`.
+ * The types require it before `toBuffer()`, and reject calling a second one. Like the other
+ * methods, they modify the pipeline and return it, so use the pipeline they return.
  */
-export class Pipeline {
+export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat | NoOutputFormat> {
   #input: Uint8Array
   #pool: Pool
   #limits: Unchecked<LimitOptions> = {}
@@ -646,32 +661,40 @@ export class Pipeline {
     return this
   }
 
-  jpeg(options?: JpegOptions): this {
+  jpeg(this: Pipeline<NoOutputFormat>, options?: JpegOptions): Pipeline<'jpeg'> {
     this.#output = { format: 'jpeg', jpeg: copyOptions(options) }
-    return this
+    return this as unknown as Pipeline<'jpeg'>
   }
 
-  png(options?: PngOptions): this {
+  png(this: Pipeline<NoOutputFormat>, options?: PngOptions): Pipeline<'png'> {
     this.#output = { format: 'png', png: copyOptions(options) }
-    return this
+    return this as unknown as Pipeline<'png'>
   }
 
-  webp(options?: WebpOptions): this {
+  webp(this: Pipeline<NoOutputFormat>, options?: WebpOptions): Pipeline<'webp'> {
     this.#output = { format: 'webp', webp: copyOptions(options) }
-    return this
+    return this as unknown as Pipeline<'webp'>
   }
 
-  gif(options?: GifOptions): this {
+  gif(this: Pipeline<NoOutputFormat>, options?: GifOptions): Pipeline<'gif'> {
     this.#output = { format: 'gif', gif: copyOptions(options) }
-    return this
+    return this as unknown as Pipeline<'gif'>
   }
 
-  /** Processes the image. Without an explicit output format, uses the input format. */
-  toBuffer(options?: ToBufferOptions & { resolveWithObject?: false }): Promise<Buffer>
+  /**
+   * Processes the image. Requires an output format: call `jpeg()`, `png()`, `webp()`, or `gif()`
+   * first. Otherwise, it's a type error, and rejects with `ERR_INVALID_OPTIONS`.
+   */
   toBuffer(
+    this: Pipeline<OutputFormat>,
+    options?: ToBufferOptions & { resolveWithObject?: false },
+  ): Promise<Buffer>
+  toBuffer(
+    this: Pipeline<OutputFormat>,
     options: ToBufferOptions & { resolveWithObject: true },
-  ): Promise<{ data: Buffer; info: OutputInfo }>
+  ): Promise<{ data: Buffer; info: OutputInfo<Exclude<F, NoOutputFormat>> }>
   async toBuffer(
+    this: Pipeline<OutputFormat>,
     options: ToBufferOptions = {},
   ): Promise<Buffer | { data: Buffer; info: OutputInfo }> {
     const { resolveWithObject, signal } = copyOptions(options)

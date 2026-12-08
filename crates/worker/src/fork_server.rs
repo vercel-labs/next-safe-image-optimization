@@ -19,6 +19,13 @@
 //! Only a parent can reap a process, so after reaping a worker, the server replies `exited` with
 //! its exit code or signal number. Workers close every file descriptor the server holds, so they
 //! can't ask it to do anything.
+//!
+//! On Linux, if workers may start threads (`serve`'s `threads`), the server also supervises them
+//! (see `linux_sandbox::threads`): for each worker, it creates another socketpair, over which the
+//! worker sends its seccomp filter's listener right after forking (before reading any request),
+//! and the server then approves the worker's `clone` and `exit` syscalls from its loop, up to the
+//! limit. Writes to the parent block, so a stalled parent also stalls starting threads. A worker
+//! that doesn't send its listener can't start threads, and one whose listener fails is killed.
 
 use std::env;
 use std::io;
@@ -32,6 +39,9 @@ use nsio_core::exit_immediately;
 use nsio_core::protocol::{EXIT_INVALID_FRAME, EXIT_SANDBOX_FAILED};
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
+use nsio_worker::linux_sandbox::threads::{self, Supervisor};
+
 use crate::node_ipc::{self, Channel, Event};
 
 /// Where the parent puts the IPC channel.
@@ -40,6 +50,8 @@ const CHANNEL_FD: RawFd = 3;
 struct Worker {
     id: u64,
     pid: libc::pid_t,
+    #[cfg(target_os = "linux")]
+    supervisor: Option<Supervisor>,
 }
 
 #[derive(Deserialize)]
@@ -81,9 +93,17 @@ extern "C" fn on_child_exit(_: libc::c_int) {
     unsafe { libc::write(WAKE.load(Ordering::Relaxed), [0u8].as_ptr().cast(), 1) };
 }
 
+/// Whether forked workers get a supervisor for their threads.
+const SUPERVISED: bool = cfg!(target_os = "linux");
+
 /// Only returns in a newly forked worker, with its socket as stdin and stdout. Exits when the IPC
 /// channel closes.
-pub fn serve() {
+///
+/// On Linux, with `threads` above 1 (the caller checked `linux_sandbox::threads::probe`), each
+/// worker may have up to that many threads, and gets a socket to send its listener over (see
+/// `linux_sandbox::enable`).
+pub fn serve(threads: u32) -> Option<UnixStream> {
+    let supervised = SUPERVISED && threads > 1;
     // Node adds its IPC variables (like `NODE_CHANNEL_FD`) to the empty environment it spawns us
     // with. Workers' environments are empty without them (though `/proc/<pid>/environ` still shows
     // the server's original environment).
@@ -99,20 +119,24 @@ pub fn serve() {
     on_sigchld(on_child_exit as *const () as libc::sighandler_t);
 
     let mut workers: Vec<Worker> = Vec::new();
+    let mut fds = Vec::new();
     loop {
         reap(&mut workers, &parent);
-        let mut fds = [
-            libc::pollfd {
-                fd: parent.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: wake.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
+        let pollfd = |fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        fds.clear();
+        fds.push(pollfd(parent.as_raw_fd()));
+        fds.push(pollfd(wake.as_raw_fd()));
+        // Then each supervised worker's listener, in the same order as `workers`.
+        #[cfg(target_os = "linux")]
+        fds.extend(
+            workers
+                .iter()
+                .map(|worker| pollfd(worker.supervisor.as_ref().map_or(-1, |s| s.as_raw_fd()))),
+        );
         // Interrupted when a worker exits.
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } <= 0 {
             continue;
@@ -120,6 +144,24 @@ pub fn serve() {
         if fds[1].revents != 0 {
             let mut buf = [0; 64];
             while unsafe { libc::read(wake.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+        }
+        // At most one notification per worker each time, so that a worker can't starve the others
+        // (or the parent).
+        #[cfg(target_os = "linux")]
+        for (worker, fd) in workers.iter_mut().zip(&fds[2..]) {
+            let Some(supervisor) = &mut worker.supervisor else {
+                continue;
+            };
+            if fd.revents & libc::POLLIN != 0 {
+                if supervisor.handle().is_err() {
+                    worker.supervisor = None;
+                    unsafe { libc::kill(worker.pid, libc::SIGKILL) };
+                }
+            } else if fd.revents != 0 {
+                // Every thread exited (`POLLHUP`, since Linux 5.8). Otherwise, it's dropped when
+                // the worker is reaped.
+                worker.supervisor = None;
+            }
         }
         if fds[0].revents == 0 {
             continue;
@@ -146,8 +188,11 @@ pub fn serve() {
                 }
                 Event::Message(Message::Kill { id }) => kill(&workers, id),
                 Event::Message(Message::Spawn { id }) => {
-                    let (ours, theirs) = match UnixStream::pair() {
-                        Ok(pair) => pair,
+                    let pairs = UnixStream::pair().and_then(|pair| {
+                        Ok((pair, supervised.then(UnixStream::pair).transpose()?))
+                    });
+                    let ((ours, theirs), listener_pair) = match pairs {
+                        Ok(pairs) => pairs,
                         Err(err) => {
                             send(
                                 &parent,
@@ -169,10 +214,11 @@ pub fn serve() {
                                 exit_immediately(EXIT_SANDBOX_FAILED);
                             }
                             // Returning drops the server's `OwnedFd`s, closing them in the worker:
-                            // the channel, the wake pipe, both ends of this socketpair, and sockets
-                            // sent to the parent but not yet acknowledged (on macOS, see
+                            // the channel, the wake pipe, both ends of this socketpair, the
+                            // server's end of the listener's, other workers' listeners, and
+                            // sockets sent to the parent but not yet acknowledged (on macOS, see
                             // `node_ipc.rs`).
-                            return;
+                            return listener_pair.map(|(_, theirs)| theirs);
                         }
                         -1 => {
                             let err = io::Error::last_os_error();
@@ -190,11 +236,39 @@ pub fn serve() {
                             if parent.send_socket(&reply, ours.into(), id).is_err() {
                                 exit_immediately(0);
                             }
-                            workers.push(Worker { id, pid });
+                            workers.push(Worker {
+                                id,
+                                pid,
+                                #[cfg(target_os = "linux")]
+                                supervisor: listener_pair
+                                    .and_then(|pair| receive_listener(pair, pid, threads)),
+                            });
+                            #[cfg(not(target_os = "linux"))]
+                            let _ = listener_pair;
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/// Waits for the worker's listener, which it sends right after forking, before it reads any
+/// request (so it's still trusted). `None` if the worker exited first (like if installing its
+/// filters failed). Otherwise, it's killed if its listener can't be received, since its threads
+/// couldn't exit.
+#[cfg(target_os = "linux")]
+fn receive_listener(
+    (ours, theirs): (UnixStream, UnixStream),
+    pid: libc::pid_t,
+    threads: u32,
+) -> Option<Supervisor> {
+    drop(theirs);
+    match threads::receive_fd(&ours) {
+        Ok(listener) => listener.map(|listener| Supervisor::new(listener, threads)),
+        Err(_) => {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            None
         }
     }
 }

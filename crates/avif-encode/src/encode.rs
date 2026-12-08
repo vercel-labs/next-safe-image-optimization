@@ -57,6 +57,9 @@ pub struct Options {
     /// Ignores `quality` and `subsampling`, and stores RGB without converting it to YUV (identity
     /// matrix coefficients).
     pub lossless: bool,
+    /// How many threads libaom may use, including the calling thread. Above 1, the output can
+    /// differ from a single thread's (but not between other counts).
+    pub max_threads: u32,
 }
 
 #[derive(Debug)]
@@ -169,7 +172,7 @@ mod native {
     }
 
     impl Avif {
-        /// Encodes a still image with libaom, on the calling thread.
+        /// Encodes a still image with libaom, on the calling thread, and up to `max_threads - 1` others.
         pub fn encode(&self, image: &Image, options: &Options) -> Result<Vec<u8>, EncodeError> {
             let invalid = || EncodeError("invalid image dimensions".into());
             let row_bytes: u32 = image
@@ -257,8 +260,9 @@ mod native {
             unsafe {
                 let enc = &mut *encoder.0;
                 enc.codecChoice = sys::AVIF_CODEC_CHOICE_AOM;
-                // The worker is single-threaded (and its sandbox doesn't allow starting threads).
-                enc.maxThreads = 1;
+                // libaom starts up to `maxThreads - 1` threads. On Linux, the worker's sandbox
+                // enforces that limit (see `crates/worker/src/linux_sandbox/threads.rs`).
+                enc.maxThreads = i32::try_from(options.max_threads.max(1)).unwrap_or(i32::MAX);
                 enc.speed = 9 - i32::from(options.effort.min(9));
                 enc.quality = quality;
                 enc.qualityAlpha = quality;
@@ -335,6 +339,7 @@ mod tests {
                     effort: 9,
                     subsampling: Subsampling::Yuv420,
                     lossless,
+                    max_threads: 1,
                 };
                 let data = avif.encode(&image, &options).unwrap();
                 assert_eq!(&data[4..12], b"ftypavif", "{layout:?}");
@@ -356,7 +361,39 @@ mod tests {
             effort: 4,
             subsampling: Subsampling::Yuv444,
             lossless: false,
+            max_threads: 1,
         };
         assert!(avif.encode(&image, &options).is_err());
+    }
+
+    /// Without a sandbox, libaom starts its own threads.
+    #[test]
+    fn encodes_with_threads() {
+        let Some(avif) = avif() else { return };
+        let (width, height) = (512, 512);
+        let pixels: Vec<u8> = (0..width * height * 4).map(|i| (i * 7) as u8).collect();
+        let image = Image {
+            width,
+            height,
+            layout: Layout::Rgba,
+            pixels: &pixels,
+        };
+        let encode = |max_threads| {
+            let options = Options {
+                quality: 50,
+                effort: 6,
+                subsampling: Subsampling::Yuv420,
+                lossless: false,
+                max_threads,
+            };
+            avif.encode(&image, &options).unwrap()
+        };
+        let two = encode(2);
+        assert_eq!(&two[4..12], b"ftypavif");
+        assert_eq!(
+            encode(4),
+            two,
+            "the same with any number of threads above 1"
+        );
     }
 }

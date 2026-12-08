@@ -23,10 +23,10 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Write};
-use std::mem::{self, ManuallyDrop};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::ptr;
+use std::mem::ManuallyDrop;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
+use nsio_worker::scm_rights;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -146,7 +146,7 @@ impl<T> Channel<T> {
             kind: "net.Socket",
             msg: message,
         };
-        self.write(&line(&handle), Some(socket.as_raw_fd()))?;
+        self.write(&line(&handle), Some(socket.as_fd()))?;
         // hold onto the socket fd to work around a bug in macOS
         // https://github.com/nodejs/node/issues/7512
         let kept = cfg!(target_os = "macos").then_some(socket);
@@ -154,12 +154,12 @@ impl<T> Channel<T> {
         Ok(())
     }
 
-    fn write(&self, line: &[u8], attached: Option<RawFd>) -> io::Result<()> {
-        let fd = self.fd.as_raw_fd();
+    fn write(&self, line: &[u8], attached: Option<BorrowedFd>) -> io::Result<()> {
         let sent = match attached {
-            Some(attached) => send_with_fd(fd, line, attached)?,
+            Some(attached) => scm_rights::send_with_fd(self.fd.as_fd(), line, attached)?,
             None => 0,
         };
+        let fd = self.fd.as_raw_fd();
         ManuallyDrop::new(unsafe { File::from_raw_fd(fd) }).write_all(&line[sent..])
     }
 }
@@ -174,33 +174,4 @@ fn line(message: &impl Serialize) -> Vec<u8> {
     let mut line = serde_json::to_vec(message).expect("messages serialize");
     line.push(b'\n');
     line
-}
-
-/// Sends the start of `data` (returning how much), with `attached` as `SCM_RIGHTS`.
-fn send_with_fd(socket: RawFd, data: &[u8], attached: RawFd) -> io::Result<usize> {
-    let mut iov = libc::iovec {
-        iov_base: data.as_ptr() as *mut libc::c_void,
-        iov_len: data.len(),
-    };
-    // Aligned for `cmsghdr`, and larger than one header with one fd.
-    let mut control = [0u64; 4];
-    let space = unsafe { libc::CMSG_SPACE(mem::size_of::<RawFd>() as u32) } as usize;
-    assert!(space <= mem::size_of_val(&control));
-    let mut message: libc::msghdr = unsafe { mem::zeroed() };
-    message.msg_iov = &mut iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = space as _;
-    unsafe {
-        let header = libc::CMSG_FIRSTHDR(&message);
-        (*header).cmsg_level = libc::SOL_SOCKET;
-        (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<RawFd>() as u32) as _;
-        ptr::write_unaligned(libc::CMSG_DATA(header).cast::<RawFd>(), attached);
-    }
-    let sent = unsafe { libc::sendmsg(socket, &message, 0) };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(sent as usize)
 }

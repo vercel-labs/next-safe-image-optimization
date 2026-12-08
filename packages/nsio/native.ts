@@ -29,8 +29,13 @@ export interface NativeOptions extends WorkerPoolOptions {
   forkServer?: boolean
   /** Show the workers' stderr, instead of discarding it. Default: `false`. */
   inheritStderr?: boolean
-  /** Where workers load libavif from, for AVIF output (see `Pool.outputFormats()`). */
+  /** Where workers load libavif from, for AVIF output (see `Pool.capabilities()`). */
   libavif?: LibavifOptions
+  /**
+   * How many threads each worker may encode an image with. Workers use one if they can't enforce
+   * the limit (see `Pool.capabilities()`). Default: 1.
+   */
+  maxThreadsPerImage?: number
 }
 
 export interface LibavifOptions {
@@ -195,6 +200,9 @@ function start(options: NativeOptions, forkServer: boolean): Promise<Started | W
     String(memoryLimit),
     ...(forkServer ? ['--fork-server'] : []),
     ...libavifArgs(options.libavif),
+    ...(options.maxThreadsPerImage === undefined || options.maxThreadsPerImage === 1
+      ? []
+      : ['--max-threads-per-image', String(options.maxThreadsPerImage)]),
   ]
   const stderr = options.inheritStderr ? 'inherit' : 'ignore'
   let child: ChildProcess

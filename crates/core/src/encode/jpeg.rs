@@ -63,7 +63,7 @@ fn encode_jpeg_encoder(img: &DynamicImage, spec: &JpegSpec) -> Result<Vec<u8>> {
 }
 
 /// mozjpeg reports errors by unwinding, which aborts the worker (`panic = "abort"`). They aren't
-/// expected for images we produced, besides `malloc` failing.
+/// expected for images we produced (its `malloc` exits the worker instead of failing).
 fn encode_mozjpeg(img: &DynamicImage, spec: &JpegSpec) -> Result<Vec<u8>> {
     let error = |e: std::io::Error| Error::Encode(format!("mozjpeg: {e}"));
     // mozjpeg's defaults are its "max compression" profile, which is also sharp's mozjpeg preset.

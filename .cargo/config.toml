@@ -10,10 +10,11 @@ global-min-publish-age = "48 hours"
 [env]
 RUSTC_BOOTSTRAP = "rav1d"
 # Redirects the C libraries' (libwebp's and mozjpeg's) allocations to `nsio_c_malloc` and friends
-# in `crates/core/src/alloc.rs`, which count them towards `limitAllocatorMemoryBytes`. cc combines
+# in `crates/core/src/c_alloc.rs`, which count them towards `limitAllocatorMemoryBytes`. cc combines
 # this with `CFLAGS_<target>` (like worker-release.toml's), and passes it to every target's
 # compiler, including MSVC's `cl` and wasi-sdk's clang. It's ignored if `CFLAGS` is already set in
-# the environment, which `nsio-core`'s `c_alloc` test catches.
+# the environment, which `nsio-core`'s `c_alloc` test catches, and the worker checks at startup
+# (exiting with `EXIT_SANDBOX_FAILED`).
 CFLAGS = "-Dmalloc=nsio_c_malloc -Dcalloc=nsio_c_calloc -Drealloc=nsio_c_realloc -Dfree=nsio_c_free"
 
 [target.x86_64-pc-windows-msvc]

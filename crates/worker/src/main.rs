@@ -104,6 +104,13 @@ fn main() {
             .is_some_and(|value| value == "1"),
     );
 
+    // A build with `CFLAGS` in its environment doesn't redirect libwebp's and mozjpeg's allocations
+    // (see `.cargo/config.toml`), so `limitAllocatorMemoryBytes` wouldn't cover them. Before
+    // forking (once per fork server), and while this is the only thread.
+    if !nsio_core::c_allocations_are_counted() {
+        exit_immediately(EXIT_SANDBOX_FAILED);
+    }
+
     // Before forking, so that forked workers inherit the library, and before the sandbox, which
     // doesn't allow opening it. If it fails, AVIF output is unsupported (the error is reported by
     // capabilities requests, and AVIF transforms).
@@ -135,15 +142,6 @@ fn main() {
     if linux_sandbox::enable(&filters).is_err() && !ignore_seccomp_failures {
         exit_immediately(EXIT_SANDBOX_FAILED);
     }
-    #[cfg(not(all(
-        target_os = "linux",
-        any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
-        )
-    )))]
-    let _ = EXIT_SANDBOX_FAILED;
 
     for request in requests() {
         let response = protocol::handle(request, || send(&mut output, &[&DECODED_FRAME]));

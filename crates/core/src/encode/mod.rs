@@ -61,7 +61,7 @@ pub struct Encoded {
 
 /// Roughly how many bytes libavif (with libaom) allocates, on top of the image itself and its
 /// output. It's loaded at runtime, so its `malloc` calls aren't redirected to the worker's
-/// allocator like libwebp's and mozjpeg's (see `alloc.rs`), and `limitProcessMemoryBytes` isn't
+/// allocator like libwebp's and mozjpeg's (see `c_alloc.rs`), and `limitProcessMemoryBytes` isn't
 /// enforced everywhere. Measured with peak RSS on noisy images.
 ///
 /// libavif's YUV planes, its copy of the output, and libaom's frame buffers, which have borders: a

@@ -4,7 +4,7 @@
 // sends a malformed one.
 //
 // The request options and protocol constants are generated from the Rust code
-// (`protocol.generated.ts`, by `pnpm generate`).
+// (`protocol.generated.ts`, by `pnpm generate:typeshare`).
 
 import type { InputFormat, OutputFormat, OutputInfo } from './index.js'
 import * as generated from './protocol.generated.js'
@@ -28,6 +28,8 @@ export type Unchecked<T> = { [K in keyof T]?: unknown }
 export interface RequestOptions {
   transform?: Unchecked<TransformOptions>
   metadata?: Unchecked<LimitOptions>
+  /** Which output formats the worker supports. Sent with an empty input. */
+  capabilities?: Record<string, never>
 }
 
 export type RequestKind = keyof RequestOptions
@@ -100,16 +102,12 @@ export function invalidOptions(message: string): TypeError & { code: 'ERR_INVALI
 const FORMATS: readonly InputFormat[] = Object.values(generated.InputFormat)
 const OUTPUT_FORMATS: readonly OutputFormat[] = Object.values(generated.OutputFormat)
 const ERROR_CODES: readonly `${generated.ErrorCode}`[] = Object.values(generated.ErrorCode)
+const AVIF_UNSUPPORTED_REASONS: readonly `${generated.AvifUnsupportedReason}`[] = Object.values(
+  generated.AvifUnsupportedReason,
+)
 
-/**
- * The JSON's length, the JSON, and the encoded image. The worker rejects larger images itself, so
- * anything larger means it's misbehaving. `limitOutputBytes` of 0 is no limit.
- */
-export function maxResponseBytes(limitOutputBytes: number): number {
-  return limitOutputBytes === 0
-    ? Number.MAX_SAFE_INTEGER
-    : 4 + generated.MAX_JSON_BYTES + limitOutputBytes
-}
+/** The most JSON a response may have. The worker truncates long messages to stay well under it. */
+export const MAX_JSON_BYTES = 64 * 1024
 
 /**
  * Throws a `TypeError` for values that JSON can't represent, instead of letting `JSON.stringify`
@@ -148,7 +146,13 @@ export class InvalidResponseError extends Error {}
 export type Response =
   | { kind: 'transform'; data: Buffer; info: OutputInfo }
   | ({ kind: 'metadata' } & generated.MetadataResponse)
+  | { kind: 'capabilities'; avif: AvifSupport }
   | ({ kind: 'error' } & generated.ErrorResponse)
+
+/** `generated.AvifSupport`, validated. */
+export type AvifSupport =
+  | { supported: true; version: string; codecs: string; library: string }
+  | { supported: false; reason: `${generated.AvifUnsupportedReason}`; message: string }
 
 // Checks for the untrusted JSON. They never include the worker's values in their messages.
 
@@ -161,6 +165,13 @@ function object(value: unknown, name: string): Record<string, unknown> {
 
 function integer(value: unknown, name: string, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new InvalidResponseError(`invalid ${name}`)
+  }
+  return value
+}
+
+function string(value: unknown, name: string): string {
+  if (typeof value !== 'string') {
     throw new InvalidResponseError(`invalid ${name}`)
   }
   return value
@@ -192,7 +203,7 @@ export function decodeResponse(response: Uint8Array, kind: RequestKind): Respons
     throw new InvalidResponseError(`truncated response (${response.length} bytes)`)
   }
   const jsonLength = new DataView(response.buffer, response.byteOffset, 4).getUint32(0, true)
-  if (jsonLength > generated.MAX_JSON_BYTES) {
+  if (jsonLength > MAX_JSON_BYTES) {
     throw new InvalidResponseError(`the JSON is ${jsonLength} bytes`)
   }
   const jsonEnd = 4 + jsonLength
@@ -241,11 +252,30 @@ export function decodeResponse(response: Uint8Array, kind: RequestKind): Respons
         orientation: integer(meta.orientation, 'orientation', 1, 8),
         hasProfile: boolean(meta.hasProfile, 'hasProfile'),
       }
-    case 'error':
-      if (typeof meta.message !== 'string') {
-        throw new InvalidResponseError('invalid message')
+    case 'capabilities': {
+      const avif = object(meta.avif, 'avif')
+      return {
+        kind: type,
+        avif: boolean(avif.supported, 'avif.supported')
+          ? {
+              supported: true,
+              version: string(avif.version, 'avif.version'),
+              codecs: string(avif.codecs, 'avif.codecs'),
+              library: string(avif.library, 'avif.library'),
+            }
+          : {
+              supported: false,
+              reason: oneOf(avif.reason, 'avif.reason', AVIF_UNSUPPORTED_REASONS),
+              message: string(avif.message, 'avif.message'),
+            },
       }
-      return { kind: type, code: oneOf(meta.code, 'code', ERROR_CODES), message: meta.message }
+    }
+    case 'error':
+      return {
+        kind: type,
+        code: oneOf(meta.code, 'code', ERROR_CODES),
+        message: string(meta.message, 'message'),
+      }
     default:
       throw new InvalidResponseError('invalid response type')
   }

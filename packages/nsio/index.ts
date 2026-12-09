@@ -1,7 +1,9 @@
 import { availableParallelism } from 'node:os'
 
+import { resolve } from 'node:path'
+
 import { NativeBackend, findWorker } from './native.js'
-import { VERSION, encodeOptions, invalidOptions, maxResponseBytes } from './protocol.js'
+import { MAX_JSON_BYTES, VERSION, encodeOptions, invalidOptions } from './protocol.js'
 import type {
   Backend,
   LimitOptions,
@@ -24,6 +26,8 @@ export type Kernel = `${generated.Kernel}`
  * - `'reject'`: reject animated input with `ERR_ANIMATED`, before decoding it.
  */
 export type Animated = `${generated.Animated}`
+/** `AvifOptions.chromaSubsampling`. */
+export type ChromaSubsampling = `${generated.ChromaSubsampling}`
 
 /** The encoded image, in memory (never a file path). `Buffer` and `Uint8Array` are `ArrayBufferView`s. */
 export type Input = ArrayBufferView | ArrayBuffer | SharedArrayBuffer
@@ -83,11 +87,20 @@ export interface PoolOptions {
    */
   forkServer?: boolean
   /**
+   * Never dynamically load libavif for AVIF encoding. A no-op when using WASM.
+   *
+   * This is equivalent to setting the `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF=1` environment
+   * variable.
+   *
+   * Default: `false`
+   */
+  disableLibAvif?: boolean
+  /**
    * The maximum memory usage of each worker in bytes, enforced by the OS or platform. This option
    * is only supported on Linux or when using WASM.
    *
    * This is a backstop for `limitAllocatorMemoryBytes()`, and should be set to a larger value. It
-   * covers non-Rust image codecs (libwebp and mozjpeg).
+   * covers non-Rust image codecs (`libwebp`, `mozjpeg`, and `libavif`).
    *
    * 0 means no limit (not recommended).
    *
@@ -153,6 +166,61 @@ export interface GifOptions {
   effort?: number
 }
 
+/**
+ * AVIF output needs libavif 1.x, built with libaom, installed on the system (see
+ * `Pool.outputFormats()`). Output is 8-bit. The defaults are sharp's.
+ */
+export interface AvifOptions {
+  /** 1-100. Default: 50. */
+  quality?: number
+  /** Ignores `quality` and `chromaSubsampling`. Default: `false`. */
+  lossless?: boolean
+  /** 0 (fastest) to 9 (slowest). Default: 4. */
+  effort?: number
+  /** Default: `'4:4:4'`. Grayscale images are always 4:0:0. */
+  chromaSubsampling?: ChromaSubsampling
+}
+
+/**
+ * Why AVIF output isn't supported (see `Pool.outputFormats()`).
+ * - `'DISABLED'`: the `disableLibAvif` pool option, or
+ *   `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF=1`.
+ * - `'UNSUPPORTED_PLATFORM'`: the backend can't load libavif (wasm, or the statically linked musl
+ *   worker, which is only used on Linux distributions with musl, or if there's no glibc worker).
+ * - `'NOT_FOUND'`: libavif couldn't be loaded. `message` has the loader's error for each place it
+ *   looked, like a missing file, or a missing dependency (such as libaom).
+ * - `'MISSING_SYMBOL'`, `'UNSUPPORTED_VERSION'`: the library isn't libavif 1.x.
+ * - `'NO_AOM_ENCODER'`: libavif wasn't built with libaom. Other AV1 encoders (rav1e and SVT-AV1)
+ *   start threads, which the worker's sandbox doesn't allow.
+ */
+export type AvifUnsupportedReason = `${generated.AvifUnsupportedReason}`
+
+/** The libavif that the workers loaded. */
+export interface AvifLibrary {
+  /** The file name or path it was loaded from. */
+  file: string
+  /** Like `'1.2.1'`. */
+  version: string
+  /** libavif's codecs and their versions, like `'aom [enc/dec]:3.12.1'`. */
+  codecs?: string
+}
+
+/** Which output formats the pool's workers support (`Pool.outputFormats()`). */
+export interface OutputFormats {
+  /** Always supported. */
+  jpeg: { supported: true }
+  /** Always supported. */
+  png: { supported: true }
+  /** Always supported. */
+  webp: { supported: true }
+  /** Always supported. */
+  gif: { supported: true }
+  /** Needs libavif (see `Pool.outputFormats()`). */
+  avif:
+    | { supported: true; library?: AvifLibrary }
+    | { supported: false; reason: AvifUnsupportedReason; message: string }
+}
+
 // make sure any changes to OutputInfo is documented in the repo's README.md
 export interface OutputInfo<F extends OutputFormat = OutputFormat> {
   format: F
@@ -190,8 +258,10 @@ export interface ToBufferOptions extends MetadataOptions {
 
 /**
  * `SafeImageOptimizationError`'s codes:
- * - `ERR_UNSUPPORTED_FORMAT`: the input's format isn't supported, or isn't allowed by
+ * - `ERR_UNSUPPORTED_INPUT_FORMAT`: the input's format isn't supported, or isn't allowed by
  *   `allowInputFormats()`.
+ * - `ERR_UNSUPPORTED_OUTPUT_FORMAT`: the output format isn't supported: AVIF without libavif (see
+ *   `Pool.outputFormats()`).
  * - `ERR_ANIMATED`: the input is animated, with `animated('reject')`.
  * - `ERR_LIMIT_EXCEEDED`: the image exceeded `limitInputPixels()`, `limitAllocatorMemoryBytes()`, or
  *   `limitOutputBytes()`.
@@ -308,6 +378,9 @@ const DEFAULT_LIMIT_OUTPUT_BYTES = 128 * 1024 * 1024
 const DEFAULT_LIMIT_PROCESS_MEMORY = 768 * 1024 * 1024
 const BACKENDS: readonly BackendName[] = ['native', 'wasm']
 const BACKEND_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND'
+const DISABLE_LIBAVIF_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF'
+const DISABLE_LIBAVIF_HOMEBREW_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF_HOMEBREW'
+const LIBAVIF_PATH_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_LIBAVIF_PATH'
 
 /** @internal `Pool.run()`'s options, already validated. */
 export interface InternalRunOptions {
@@ -329,6 +402,10 @@ function createBackend(options: PoolOptions): Backend {
   const forkServer: unknown = options.forkServer ?? true
   if (typeof forkServer !== 'boolean') {
     throw invalid('forkServer', 'boolean', forkServer)
+  }
+  const disableLibAvif: unknown = options.disableLibAvif ?? false
+  if (typeof disableLibAvif !== 'boolean') {
+    throw invalid('disableLibAvif', 'boolean', disableLibAvif)
   }
   const replaceWorkerAfter = optional(options.replaceWorkerAfter, (v) =>
     checkInteger('replaceWorkerAfter', v, 0),
@@ -369,8 +446,14 @@ function createBackend(options: PoolOptions): Backend {
     }
     return wasm(`${noNative} `)
   }
+  const libavifPath = process.env[LIBAVIF_PATH_VARIABLE] || undefined
   return new NativeBackend({
     workerPath: worker.path,
+    libavif: {
+      disabled: disableLibAvif || process.env[DISABLE_LIBAVIF_VARIABLE] === '1',
+      homebrew: process.env[DISABLE_LIBAVIF_HOMEBREW_VARIABLE] !== '1',
+      path: libavifPath === undefined ? undefined : resolve(libavifPath),
+    },
     maxWorkers,
     idleTimeoutMs,
     replaceWorkerAfter: replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1),
@@ -454,7 +537,12 @@ export class Pool {
         kind === 'transform' ? (options as Unchecked<TransformOptions>).format : undefined,
       timeoutMs,
       decodeTimeoutMs,
-      maxResponseBytes: maxResponseBytes(limitOutputBytes ?? DEFAULT_LIMIT_OUTPUT_BYTES),
+      // The worker only checks the encoded image against `limitOutputBytes`, so allow for the
+      // JSON's 4-byte length and the JSON too. A `limitOutputBytes` of 0 is no limit.
+      maxResponseBytes:
+        limitOutputBytes === 0
+          ? Number.MAX_SAFE_INTEGER
+          : 4 + MAX_JSON_BYTES + (limitOutputBytes ?? DEFAULT_LIMIT_OUTPUT_BYTES),
       signal,
     })
     if (result.aborted) {
@@ -472,6 +560,45 @@ export class Pool {
     }
     // The backend checked that it matches `kind`.
     return response as Extract<Response, { kind: K }>
+  }
+
+  /**
+   * Which output formats this pool's workers support. JPEG, PNG, WebP, and GIF are always
+   * supported. AVIF needs the system's `libavif` (1.x, built with `libaom`), which the native
+   * backend's workers load when they start (on unix, in the fork server, before forking). Encoding
+   * AVIF without it fails with `ERR_UNSUPPORTED_OUTPUT_FORMAT` and the same `message`. The wasm
+   * backend never supports AVIF output.
+   *
+   * The worker uses the platform's default library search path for `libavif.so.16` on Linux,
+   * `libavif.16.dylib` on macOS (then Homebrew's `/opt/homebrew/lib` on Apple Silicon), and
+   * `avif.dll` on Windows. On macOS and Windows, the search can include the application's working
+   * directory. The application's `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, and `PATH` are omitted
+   * from the worker environment. The pool reads the following settings when it is created.
+   * The `disableLibAvif` pool option also disables loading.
+   * - `NEXT_SAFE_IMAGE_OPTIMIZATION_LIBAVIF_PATH`: load `libavif` from this file only (relative
+   *   paths are resolved against the current working directory). On Windows, its dependencies (like
+   *   vcpkg's `aom.dll`) are also looked up in its directory.
+   * - `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF=1`: disable `libavif` loading.
+   * - `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF_HOMEBREW=1`: don't fall back to Homebrew's
+   *   `libavif` on macOS.
+   *
+   * Each call queries a worker (waiting if all workers are busy) and rejects if the worker fails.
+   */
+  async outputFormats(): Promise<OutputFormats> {
+    const { avif } = await this.run(new Uint8Array(), 'capabilities', {})
+    const formats: OutputFormats = {
+      jpeg: { supported: true },
+      png: { supported: true },
+      webp: { supported: true },
+      gif: { supported: true },
+      avif: avif.supported
+        ? {
+            supported: true,
+            library: { file: avif.library, version: avif.version, codecs: avif.codecs },
+          }
+        : { supported: false, reason: avif.reason, message: avif.message },
+    }
+    return formats satisfies Record<OutputFormat, unknown>
   }
 
   /** `close()`. */
@@ -493,7 +620,7 @@ export function defaultPool(): Pool {
 
 declare const noOutputFormat: unique symbol
 /**
- * A `Pipeline`'s output format before `jpeg()`, `png()`, `webp()`, or `gif()` is called. A symbol
+ * A `Pipeline`'s output format before `jpeg()`, `png()`, `webp()`, `gif()`, or `avif()` is called. A symbol
  * (that only exists in the types), not `undefined`, so that `toBuffer()` requires a format even
  * without `strictNullChecks`.
  */
@@ -505,7 +632,8 @@ export type NoOutputFormat = typeof noOutputFormat
  *
  * A pipeline can process its input more than once (e.g. `metadata()`, then `toBuffer()`).
  *
- * `F` is the output format, set by calling exactly one of `jpeg()`, `png()`, `webp()`, or `gif()`.
+ * `F` is the output format, set by calling exactly one of `jpeg()`, `png()`, `webp()`, `gif()`, or
+ * `avif()`.
  * The types require it before `toBuffer()`, and reject calling a second one. Like the other
  * methods, they modify the pipeline and return it, so use the pipeline they return.
  */
@@ -520,7 +648,8 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   #autoOrient = false
   #rotate: unknown
   #resize: ResizeOptions | undefined
-  #output: Pick<Unchecked<TransformOptions>, 'format' | 'jpeg' | 'png' | 'webp' | 'gif'> = {}
+  #output: Pick<Unchecked<TransformOptions>, 'format' | 'jpeg' | 'png' | 'webp' | 'gif' | 'avif'> =
+    {}
   /** Aborted when the pipeline is disposed. */
   #disposed = new AbortController()
   #pending = new Set<Promise<unknown>>()
@@ -546,8 +675,8 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
 
   /**
    * The maximum memory in bytes that processing may allocate, including the input. The worker's
-   * allocator enforces this, by exiting the worker, which doesn't cover the C encoders (libwebp and
-   * mozjpeg); see the pool's `limitProcessMemoryBytes` for that. Each stage (decode, resize,
+   * allocator enforces this, by exiting the worker, which doesn't cover the C encoders (`libwebp`,
+   * `mozjpeg`, and `libavif`); see the pool's `limitProcessMemoryBytes` for that. Each stage (decode, resize,
    * encode) also estimates its memory before it runs, for a clearer error. Either way, exceeding it
    * fails with `ERR_LIMIT_EXCEEDED`. 0 means no limit (not recommended). Default: 512 MiB.
    */
@@ -569,7 +698,7 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   }
 
   /**
-   * Rejects input in any other format with `ERR_UNSUPPORTED_FORMAT`, before decoding it. The format
+   * Rejects input in any other format with `ERR_UNSUPPORTED_INPUT_FORMAT`, before decoding it. The format
    * is always detected from the input's contents. Must not be empty. Default: every `InputFormat`
    * except `'svg'`, which must be allowed explicitly: the pixel limit doesn't apply to raster images
    * embedded in an SVG (see `limitInputPixels()`).
@@ -679,8 +808,17 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   }
 
   /**
-   * Processes the image. Requires an output format: call `jpeg()`, `png()`, `webp()`, or `gif()`
-   * first. Otherwise, it's a type error, and rejects with `ERR_INVALID_OPTIONS`.
+   * Encodes AVIF using the system's `libavif`. If `libavif` is unavailable, `toBuffer()` rejects
+   * with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see `Pool.outputFormats()`).
+   */
+  avif(this: Pipeline<NoOutputFormat>, options?: AvifOptions): Pipeline<'avif'> {
+    this.#output = { format: 'avif', avif: copyOptions(options) }
+    return this as unknown as Pipeline<'avif'>
+  }
+
+  /**
+   * Processes the image. Requires an output format: call `jpeg()`, `png()`, `webp()`, `gif()`, or
+   * `avif()` first. Otherwise, it's a type error, and rejects with `ERR_INVALID_OPTIONS`.
    */
   toBuffer(
     this: Pipeline<OutputFormat>,

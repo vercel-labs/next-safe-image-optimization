@@ -10,6 +10,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -37,9 +41,15 @@ jobs:
         id: rust
         background: true
         run: |
-          set -euo pipefail
           rustup toolchain install
           cargo fetch --locked
+      # For nsio-avif-encode's tests, which skip themselves without it.
+      - name: Install libavif
+        id: libavif
+        background: true
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libavif16
       - run: npm install --global pnpm@12.11.2
       - run: pnpm install --frozen-lockfile
       - wait: rust
@@ -51,12 +61,12 @@ jobs:
       # Turbo runs these concurrently, but clippy and `cargo test` share target/debug, so cargo's
       # build directory lock serializes them. `--continue` reports every failure. Only cargo's tests:
       # the end-to-end tests run in the test jobs.
+      - wait: libavif
       - run: pnpm exec turbo run quality nsio-cargo#test --continue
       - wait: typeshare
       - name: Check that generated protocol types are up to date
         run: |
-          set -euo pipefail
-          pnpm generate
+          pnpm generate:typeshare
           git diff --exit-code -- packages/nsio/protocol.generated.ts
 
   build:
@@ -102,11 +112,9 @@ jobs:
             with:
               node-version: 24
           - name: Install Rust
-            shell: bash
             env:
               TARGET: ${{ matrix.settings.target }}
             run: |
-              set -euo pipefail
               rustup toolchain install
               rustup target add "$TARGET"
               cargo fetch --locked --target "$TARGET"
@@ -118,7 +126,6 @@ jobs:
               CARGO_ZIGBUILD_VERSION: 0.24.0
               CARGO_ZIGBUILD_SHA256: 52be2cb85ad3875682564a29bac1832b2ab3db68b1c504765c92d5249cc9b96f
             run: |
-              set -euo pipefail
               dir="$RUNNER_TEMP/zig"
               mkdir -p "$dir/bin"
               curl --retry 3 -fsSL -o "$dir/zig.tar.xz" \
@@ -134,18 +141,15 @@ jobs:
               echo "$dir/bin" >> "$GITHUB_PATH"
       # Only needs Node.js, not turbo (or pnpm).
       - name: Build
-        shell: bash
         env:
           TARGET: ${{ matrix.settings.target }}
           FLAGS: ${{ matrix.settings.flags }}
         run: |
-          set -euo pipefail
           # shellcheck disable=SC2086 # FLAGS is intentionally word-split.
           node scripts/build-native.mjs --target "$TARGET" $FLAGS
       - name: Check glibc compatibility
         if: ${{ endsWith(matrix.settings.target, '-gnu') }}
         run: |
-          set -euo pipefail
           for file in packages/nsio/safe-image-optimization-worker.*; do
             newest=$(objdump -T "$file" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
             echo "$file requires $newest"
@@ -179,7 +183,6 @@ jobs:
         id: rust
         background: true
         run: |
-          set -euo pipefail
           rustup toolchain install
           rustup target add wasm32-wasip1
           cargo fetch --locked --target wasm32-wasip1
@@ -188,7 +191,6 @@ jobs:
         id: wasi-sdk
         background: true
         run: |
-          set -euo pipefail
           dir="$RUNNER_TEMP/wasi-sdk"
           mkdir -p "$dir"
           curl --retry 3 -fsSL -o "$dir/wasi-sdk.tar.gz" \
@@ -210,31 +212,31 @@ jobs:
   # test the oldest version that Next.js supports. Tooling (pnpm, tsc) runs on Node.js 24, and the
   # tests are compiled to JS (`build:test`), because Node.js 20 can't strip types. These jobs don't
   # use turbo, which needs cargo (and downloads every crate) even for JS tasks: they run the JS
-  # package's scripts in its directory (the root's `build` uses turbo).
+  # package's scripts with `pnpm --filter` (the root's `build` uses turbo).
   test:
     name: Test ${{ matrix.target }} on ${{ matrix.host }} - node@${{ matrix.node }}
     needs: build
     runs-on: ${{ matrix.host }}
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: packages/nsio
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Ubuntu 22.04's libavif is pre-1.0 (not supported)
           - { host: ubuntu-22.04, target: x86_64-unknown-linux-gnu, node: '20.9' }
-          - { host: ubuntu-26.04, target: x86_64-unknown-linux-gnu, node: '22' }
+          # Install libavif on ubuntu 24.04 so we test against an old version (1.0.4)
+          - { host: ubuntu-24.04, target: x86_64-unknown-linux-gnu, node: '22', avif: apt }
           - { host: ubuntu-26.04, target: x86_64-unknown-linux-gnu, node: '24' }
-          - { host: ubuntu-26.04, target: x86_64-unknown-linux-gnu, node: '26' }
-          - { host: ubuntu-26.04-arm, target: aarch64-unknown-linux-gnu, node: '20.9' }
-          # We build with a newer macOS, but test with an older version to make sure it's compatible
-          - { host: macos-15, target: aarch64-apple-darwin, node: '20.9' }
+          - { host: ubuntu-26.04, target: x86_64-unknown-linux-gnu, node: '26', avif: apt }
+          - { host: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, node: '20.9', avif: apt }
+          # We build with a newer macOS, but test with an older version to make sure it's compatible.
+          # Homebrew's libavif is in /opt/homebrew/lib, which tests the worker's fallback.
+          - { host: macos-15, target: aarch64-apple-darwin, node: '20.9', avif: brew }
           # Runs under Rosetta.
           - { host: macos-15, target: x86_64-apple-darwin, architecture: x64, node: '20.9' }
           # We build with a newer Windows, but test with an older one
-          - { host: windows-2022, target: x86_64-pc-windows-msvc, node: '20.9' }
+          - { host: windows-2022, target: x86_64-pc-windows-msvc, node: '20.9', avif: vcpkg }
           - { host: windows-11-arm, target: aarch64-pc-windows-msvc, node: '20.9' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -260,21 +262,54 @@ jobs:
           architecture: ${{ matrix.architecture }}
       - run: npm install --global pnpm@12.11.2
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm build:test
+      - run: pnpm --filter @next/safe-image-optimization build
+      - run: pnpm --filter @next/safe-image-optimization build:test
+      # Only the library (with libaom), not its headers. NSIO_TEST_REQUIRE_AVIF fails the tests if
+      # the worker can't load it, instead of skipping the AVIF output tests.
+      - name: Install libavif
+        if: matrix.avif == 'apt'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libavif16
+          echo "NSIO_TEST_REQUIRE_AVIF=1" >> "$GITHUB_ENV"
+      - name: Install libavif
+        if: matrix.avif == 'brew'
+        run: |
+          brew install libavif
+          echo "NSIO_TEST_REQUIRE_AVIF=1" >> "$GITHUB_ENV"
+      # vcpkg builds from source, so cache its binaries per vcpkg revision. libaom isn't a default
+      # feature of the port. vcpkg's `bin` directory isn't on the DLL search path (and workers have an
+      # empty environment), so the tests load `avif.dll` by its path, which also finds `aom.dll`.
+      - id: vcpkg
+        if: matrix.avif == 'vcpkg'
+        run: |
+          echo "revision=$(git -C "$VCPKG_INSTALLATION_ROOT" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-cache" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+      - if: matrix.avif == 'vcpkg'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-libavif-${{ matrix.target }}-${{ steps.vcpkg.outputs.revision }}
+      - name: Install libavif
+        if: matrix.avif == 'vcpkg'
+        run: |
+          "$VCPKG_ROOT/vcpkg" install "libavif[aom]:x64-windows"
+          dll="$VCPKG_ROOT/installed/x64-windows/bin/avif.dll"
+          test -f "$dll"
+          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_LIBAVIF_PATH=$(cygpath -w "$dll")" >> "$GITHUB_ENV"
+          echo "NSIO_TEST_REQUIRE_AVIF=1" >> "$GITHUB_ENV"
       - wait: [worker, test-node]
       # Artifacts don't keep file permissions (chmod does nothing on Windows). The artifact is just
       # the worker, named for its platform.
       - name: Use the downloaded worker
-        shell: bash
         run: |
-          set -euo pipefail
-          workers=(safe-image-optimization-worker.*)
+          workers=(packages/nsio/safe-image-optimization-worker.*)
           chmod +x "${workers[0]}"
-          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/packages/nsio/${workers[0]}" >> "$GITHUB_ENV"
+          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
       # Bash expands the glob (Node.js 20's test runner doesn't), including on Windows.
-      - run: node --test test/*.test.js
-        shell: bash
+      - run: node --test packages/nsio/test/*.test.js
 
   test-musl:
     name: Test ${{ matrix.target }} - node@${{ matrix.node.version }}
@@ -282,9 +317,6 @@ jobs:
     runs-on: ${{ startsWith(matrix.target, 'aarch64') && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: packages/nsio
     strategy:
       fail-fast: false
       matrix:
@@ -317,23 +349,20 @@ jobs:
       - run: npm install --global pnpm@12.11.2
       # Install sharp's musl binaries (used to generate test images) for the Alpine container.
       - run: pnpm install --frozen-lockfile --libc glibc --libc musl
-      - run: pnpm build
-      - run: pnpm build:test
+      - run: pnpm --filter @next/safe-image-optimization build
+      - run: pnpm --filter @next/safe-image-optimization build:test
       - wait: [worker, image]
       # Artifacts don't keep file permissions (chmod does nothing on Windows). The artifact is just
       # the worker, named for its platform.
       - name: Use the downloaded worker
-        shell: bash
         run: |
-          set -euo pipefail
-          workers=(safe-image-optimization-worker.*)
+          workers=(packages/nsio/safe-image-optimization-worker.*)
           chmod +x "${workers[0]}"
-          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/packages/nsio/${workers[0]}" >> "$GITHUB_ENV"
+          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
       - name: Test in Alpine
         run: |
-          set -euo pipefail
           docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" \
-            -e NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH "$IMAGE" node --test test/*.test.js
+            -e NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH "$IMAGE" node --test packages/nsio/test/*.test.js
 
   # Under QEMU's user mode emulation, which doesn't support seccomp or `RLIMIT_DATA` (see the test
   # step). Official Node.js binaries and images don't include riscv64, so this uses an unofficial
@@ -344,9 +373,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: packages/nsio
     strategy:
       fail-fast: false
       matrix:
@@ -377,7 +403,6 @@ jobs:
         id: image
         background: true
         run: |
-          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y qemu-user-binfmt
           docker build --platform linux/riscv64 --tag nsio-riscv64 - <<EOF
@@ -391,7 +416,6 @@ jobs:
           NODE_VERSION: ${{ matrix.node.version }}
           NODE_SHA256: ${{ matrix.node.sha256 }}
         run: |
-          set -euo pipefail
           dir="$RUNNER_TEMP/node-riscv64"
           mkdir -p "$dir"
           curl --retry 3 -fsSL -o "$RUNNER_TEMP/node-riscv64.tar.xz" \
@@ -401,18 +425,16 @@ jobs:
       - run: npm install --global pnpm@12.11.2
       # Install sharp's riscv64 binaries (used to generate test images) for the container.
       - run: pnpm install --frozen-lockfile --cpu x64 --cpu riscv64
-      - run: pnpm build
-      - run: pnpm build:test
+      - run: pnpm --filter @next/safe-image-optimization build
+      - run: pnpm --filter @next/safe-image-optimization build:test
       - wait: [worker, image, node]
       # Artifacts don't keep file permissions (chmod does nothing on Windows). The artifact is just
       # the worker, named for its platform.
       - name: Use the downloaded worker
-        shell: bash
         run: |
-          set -euo pipefail
-          workers=(safe-image-optimization-worker.*)
+          workers=(packages/nsio/safe-image-optimization-worker.*)
           chmod +x "${workers[0]}"
-          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/packages/nsio/${workers[0]}" >> "$GITHUB_ENV"
+          echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
       # - NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES: QEMU's user mode
       #   emulation doesn't support seccomp, so workers would fail to install their filters and exit
       #   (`ERR_WORKER_SPAWN`). This runs them unfiltered instead. Nothing here tests the filters.
@@ -420,14 +442,13 @@ jobs:
       #   so this skips the test that `limitProcessMemoryBytes` is enforced.
       - name: Test in QEMU
         run: |
-          set -euo pipefail
           docker run --rm --platform linux/riscv64 \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" \
             -v "$RUNNER_TEMP/node-riscv64:/opt/node:ro" \
             -e NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH \
             -e NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1 \
             -e NSIO_TEST_QEMU=1 \
-            nsio-riscv64 /opt/node/bin/node --test test/*.test.js
+            nsio-riscv64 /opt/node/bin/node --test packages/nsio/test/*.test.js
 
   test-wasm:
     name: Test wasm32-wasip1 - node@${{ matrix.node }}
@@ -435,9 +456,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: packages/nsio
     strategy:
       fail-fast: false
       matrix:
@@ -465,10 +483,10 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install --global pnpm@12.11.2
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm build:test
+      - run: pnpm --filter @next/safe-image-optimization build
+      - run: pnpm --filter @next/safe-image-optimization build:test
       - wait: [wasm, test-node]
-      - run: node --test test/*.test.js
+      - run: node --test packages/nsio/test/*.test.js
         env:
           NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND: wasm
           NEXT_SAFE_IMAGE_OPTIMIZATION_WASM_PATH: ${{ github.workspace }}/target/wasm32-wasip1/release/nsio_wasm.wasm
@@ -505,7 +523,6 @@ jobs:
         id: valgrind
         background: true
         run: |
-          set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends valgrind
       # Both builds use the head's harness, so they're measured the same way, and the base doesn't
@@ -514,7 +531,6 @@ jobs:
       # relative paths, older mtimes) and reuses the head's binary.
       - name: Build the harness
         run: |
-          set -euo pipefail
           mkdir -p base/crates/core/examples "$RUNNER_TEMP/harness"
           cp head/crates/core/examples/instructions.rs base/crates/core/examples/
           for side in head base; do
@@ -539,7 +555,6 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          set -euo pipefail
           labels="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.labels[].name')"
           skip=false
           if grep -qx skip-benchmark <<< "$labels"; then
@@ -551,7 +566,6 @@ jobs:
         env:
           SKIP: ${{ steps.labels.outputs.skip }}
         run: |
-          set -euo pipefail
           gate=(--max-increase 3)
           if [[ "$SKIP" == true ]]; then
             gate=()

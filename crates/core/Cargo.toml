@@ -9,7 +9,7 @@ publish.workspace = true
 # Requests are JSON options followed by the input (see `protocol.rs`).
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.151", default-features = false, features = ["std"] }
-# `#[typeshare]`, which marks the types that `pnpm generate` exports to
+# `#[typeshare]`, which marks the types that `pnpm generate:typeshare` exports to
 # `packages/nsio/protocol.generated.ts`.
 # Not the `typeshare` crate, which depends on chrono at runtime.
 typeshare-annotation = { version = "1.0.5", default-features = false }
@@ -46,3 +46,6 @@ gif = { version = "0.14.2", default-features = false, features = ["std", "color_
 # `image-webp` only supports lossless encoding, so lossy WebP comes from libwebp (C). Never use this
 # crate for decoding.
 libwebp-sys = { version = "0.14.4", default-features = false }
+# AVIF with the system's libavif (and libaom), loaded at runtime. AVIF output is unsupported where
+# it isn't installed (and on wasm).
+nsio-avif-encode = { path = "../avif-encode" }

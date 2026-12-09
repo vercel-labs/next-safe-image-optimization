@@ -1,4 +1,4 @@
-# `pnpm generate` (see crates/core/src/protocol.rs).
+# `pnpm generate:typeshare` (see crates/core/src/protocol.rs).
 
 # typeshare exports unit enums as TypeScript enums. Fields use their values instead, so that string
 # literals type check.
@@ -8,3 +8,5 @@ OutputFormat = "`${OutputFormat}`"
 Kernel = "`${Kernel}`"
 ErrorCode = "`${ErrorCode}`"
 Animated = "`${Animated}`"
+ChromaSubsampling = "`${ChromaSubsampling}`"
+AvifUnsupportedReason = "`${AvifUnsupportedReason}`"

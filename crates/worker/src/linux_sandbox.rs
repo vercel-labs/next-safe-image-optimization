@@ -3,8 +3,9 @@
 
 use std::io;
 
-/// Sets the hard (and soft) `RLIMIT_DATA`. Unlike the allocator's limit, this also covers libwebp
-/// and mozjpeg (C), but it can't distinguish going over the limit from any other allocation failure.
+/// Sets the hard (and soft) `RLIMIT_DATA`. Unlike the allocator's limit, this also covers libwebp,
+/// mozjpeg, and libavif (C), but it can't distinguish going over the limit from any other
+/// allocation failure.
 ///
 /// Linux counts private writable mappings (so all of `malloc`'s memory, but not code or address
 /// space that's only reserved). Not on macOS, which counts all reserved address space (hundreds of

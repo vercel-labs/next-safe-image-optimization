@@ -680,8 +680,8 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
 
   /**
    * The maximum memory in bytes that processing may allocate, including the input. The worker's
-   * allocator enforces this, by exiting the worker, which doesn't cover the C encoders (libwebp and
-   * mozjpeg); see the pool's `limitProcessMemoryBytes` for that. Each stage (decode, resize,
+   * allocator enforces this, by exiting the worker, which doesn't cover the C encoders (`libwebp`,
+   * `mozjpeg`, and `libavif`); see the pool's `limitProcessMemoryBytes` for that. Each stage (decode, resize,
    * encode) also estimates its memory before it runs, for a clearer error. Either way, exceeding it
    * fails with `ERR_LIMIT_EXCEEDED`. 0 means no limit (not recommended). Default: 512 MiB.
    */

@@ -275,7 +275,7 @@ const pool = new Pool({
    * is only supported on Linux or when using WASM.
    *
    * This is a backstop for `limitAllocatorMemoryBytes()`, and should be set to a larger value. It
-   * covers non-Rust image codecs (libwebp and mozjpeg).
+   * covers non-Rust image codecs (`libwebp`, `mozjpeg`, and `libavif`).
    *
    * 0 means no limit (not recommended).
    *

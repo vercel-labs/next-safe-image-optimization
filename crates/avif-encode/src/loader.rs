@@ -97,8 +97,10 @@ pub fn load(source: Source) -> Result<Avif, LoadError> {
 
 fn check(name: String, library: Library) -> Result<Avif, LoadError> {
     // SAFETY: We validate `avifVersion()` (below, assumed stable/safe), so we'll discard any
-    // incorrectly typed symbol pointers due to a version mismatch before they can be used. We do
-    // not unload the library, so we do not need to ensure the safety of any termination routines.
+    // incorrectly typed symbol pointers due to a version mismatch before they can be used.
+    //
+    // Unload on drop: An error during the version check may cause this library to be unloaded, but
+    // no threads should be created and no atexit handlers should be registered by `avifVersion`.
     let lib = unsafe { sys::LibAvif::from_library(library) }.map_err(|err| {
         // libloading's own message is only "dlsym failed". Its source is the platform's, which
         // names the symbol (except on Windows).

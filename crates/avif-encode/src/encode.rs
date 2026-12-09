@@ -171,11 +171,14 @@ mod native {
     impl Avif {
         /// Encodes a still image with libaom, on the calling thread.
         pub fn encode(&self, image: &Image, options: &Options) -> Result<Vec<u8>, EncodeError> {
-            let expected = (image.width as usize)
-                .checked_mul(image.height as usize)
-                .and_then(|pixels| pixels.checked_mul(image.layout.channels()));
-            if image.width == 0 || image.height == 0 || expected != Some(image.pixels.len()) {
-                return Err(EncodeError("invalid image dimensions".into()));
+            let invalid = || EncodeError("invalid image dimensions".into());
+            let row_bytes: u32 = image
+                .width
+                .checked_mul(image.layout.channels() as u32)
+                .ok_or_else(invalid)?;
+            let expected = (row_bytes as usize).checked_mul(image.height as usize);
+            if row_bytes == 0 || image.height == 0 || expected != Some(image.pixels.len()) {
+                return Err(invalid());
             }
             let lib = &self.lib;
             let gray = matches!(image.layout, Layout::Gray | Layout::GrayAlpha);
@@ -237,7 +240,7 @@ mod native {
                 };
                 // Only read: `avifImageRGBToYUV` takes a const `avifRGBImage`.
                 rgb.pixels = image.pixels.as_ptr().cast_mut();
-                rgb.rowBytes = image.width * image.layout.channels() as u32;
+                rgb.rowBytes = row_bytes;
                 // SAFETY: `pixels` has `rowBytes * height` bytes in the format it describes.
                 result(lib, "converting to YUV", unsafe {
                     lib.avifImageRGBToYUV(avif_image.0, &rgb)
@@ -280,9 +283,14 @@ mod native {
                     EncodeError(format!("{} ({detail})", err.0))
                 });
             }
-            // SAFETY: on success, `output` has `size` bytes, which libavif allocated, and frees here.
+            // SAFETY: on success, `data` is null or has `size` bytes. `to_vec` will never panic,
+            // so it's always freed.
             let data = unsafe {
-                let data = std::slice::from_raw_parts(output.data, output.size).to_vec();
+                let data = if output.data.is_null() {
+                    Vec::new()
+                } else {
+                    std::slice::from_raw_parts(output.data, output.size).to_vec()
+                };
                 lib.avifRWDataFree(&mut output);
                 data
             };

@@ -1,19 +1,10 @@
-//! Safe AVIF encoding with the system's libavif (1.x, soname 16), loaded at runtime instead of
-//! linked, so that the worker still runs (without AVIF output) where it isn't installed.
+//! AVIF encoding with the system's `libavif` (1.x, soname 16).
 //!
-//! The bindings are nsio-libavif-sys's, generated from libavif 1.0.0's header, so a field or
-//! function that 1.0 doesn't have is a compile error. Loading resolves every function they declare,
-//! so a library that's missing one fails to load, instead of failing when it's called.
+//! This is a high-level wrapper around [`nsio_libavif_sys`], generated using `rust-bindgen`.
+//! `libavif` is an optional dependency loaded at runtime using [`libloading`]. NSIO captures
+//! failures to load `libavif`, and supports running without AVIF encoding support.
 //!
-//! [`init`] loads the library, which has to happen before the worker's seccomp filters are
-//! installed (they block opening files), and before the fork server forks, so that forked workers
-//! inherit it. Only libaom is used to encode: rav1e and SVT-AV1 start threads, which the sandbox
-//! doesn't allow, so the library is unsupported without it.
-//!
-//! libavif only adds fields at the end of structs within a soname, and the structs it allocates
-//! itself (`avifImage`, `avifEncoder`) are only accessed through pointers, so a newer library's
-//! extra fields are never touched. `avifRGBImage`, which this crate allocates, is padded (see
-//! `encode.rs`).
+//! All 1.x versions of libavif since 1.0.0 are supported. libavif provides a stable ABI.
 
 // Static musl binaries can't load libraries, so nothing is loaded there.
 #![cfg_attr(
@@ -139,22 +130,19 @@ fn load(source: Source) -> Result<Avif, LoadError> {
              NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF=1)",
         ));
     }
-    #[cfg(all(target_env = "musl", target_feature = "crt-static"))]
-    return Err(LoadError::new(
-        LoadErrorReason::UnsupportedPlatform,
-        "this worker is statically linked (musl), so it can't load libavif. AVIF output needs the \
-         glibc worker",
-    ));
-    #[cfg(not(any(unix, windows)))]
-    return Err(LoadError::new(
-        LoadErrorReason::UnsupportedPlatform,
-        "the wasm backend can't load libavif",
-    ));
-    #[cfg(all(
-        any(unix, windows),
-        not(all(target_env = "musl", target_feature = "crt-static"))
-    ))]
-    loader::load(source)
+    // Not `if cfg!(...)`: `loader` only exists with `any(unix, windows)`.
+    cfg_select! {
+        all(target_env = "musl", target_feature = "crt-static") => Err(LoadError::new(
+            LoadErrorReason::UnsupportedPlatform,
+            "this worker is statically linked (musl), so it can't load libavif. AVIF output needs \
+             the glibc worker",
+        )),
+        any(unix, windows) => loader::load(source),
+        _ => Err(LoadError::new(
+            LoadErrorReason::UnsupportedPlatform,
+            "the wasm backend can't load libavif",
+        )),
+    }
 }
 
 pub use crate::encode::{EncodeError, Image, Layout, Options, Subsampling};

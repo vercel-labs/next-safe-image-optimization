@@ -43,13 +43,8 @@ pub const EXIT_INVALID_FRAME: i32 = 89;
 #[typeshare]
 pub const EXIT_MEMORY_LIMIT: i32 = 90;
 
-/// The most JSON that a response may have (64 KiB). The data's limit is the request's
-/// `limitOutputBytes`.
-#[typeshare]
-// A literal, because typeshare exports `64 * 1024` as 64.
-pub const MAX_JSON_BYTES: u32 = 65536;
-/// Error messages are truncated to this many characters, which keeps the JSON well within
-/// `MAX_JSON_BYTES`.
+/// Error messages are truncated to this many characters, which keeps the JSON well within the JS
+/// wrapper's limit (`MAX_JSON_BYTES` in `packages/nsio/protocol.ts`).
 const MAX_MESSAGE_CHARS: usize = 1000;
 
 const LENGTH_PREFIX: usize = 8;

@@ -106,18 +106,8 @@ const AVIF_UNSUPPORTED_REASONS: readonly `${generated.AvifUnsupportedReason}`[] 
   generated.AvifUnsupportedReason,
 )
 
-/**
- * The JSON's length, the JSON, and the encoded image. The worker rejects larger images itself, so
- * anything larger means it's misbehaving. `limitOutputBytes` of 0 is no limit.
- */
-export function maxResponseBytes(limitOutputBytes: number): number {
-  return limitOutputBytes === 0
-    ? Number.MAX_SAFE_INTEGER
-    : 4 + generated.MAX_JSON_BYTES + limitOutputBytes
-}
-
-/** For responses without data (capabilities). */
-export const MAX_JSON_RESPONSE_BYTES = 4 + generated.MAX_JSON_BYTES
+/** The most JSON a response may have. The worker truncates long messages to stay well under it. */
+export const MAX_JSON_BYTES = 64 * 1024
 
 /**
  * Throws a `TypeError` for values that JSON can't represent, instead of letting `JSON.stringify`
@@ -213,7 +203,7 @@ export function decodeResponse(response: Uint8Array, kind: RequestKind): Respons
     throw new InvalidResponseError(`truncated response (${response.length} bytes)`)
   }
   const jsonLength = new DataView(response.buffer, response.byteOffset, 4).getUint32(0, true)
-  if (jsonLength > generated.MAX_JSON_BYTES) {
+  if (jsonLength > MAX_JSON_BYTES) {
     throw new InvalidResponseError(`the JSON is ${jsonLength} bytes`)
   }
   const jsonEnd = 4 + jsonLength

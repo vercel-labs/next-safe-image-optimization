@@ -3,8 +3,8 @@ import { describe, test } from 'node:test'
 import { deflateSync } from 'node:zlib'
 
 import { SafeImageOptimizationError, defaultPool } from '../dist/index.js'
-import { InputFormat, MAX_JSON_BYTES } from '../dist/protocol.generated.js'
-import { InvalidResponseError, decodeResponse } from '../dist/protocol.js'
+import { InputFormat } from '../dist/protocol.generated.js'
+import { InvalidResponseError, MAX_JSON_BYTES, decodeResponse } from '../dist/protocol.js'
 import { replaceAvifPrimary } from './avif.ts'
 import { assertRejectsWithCode, crc32, fromRaw, pattern, sharp } from './helpers.ts'
 

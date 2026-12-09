@@ -4,11 +4,10 @@ import { resolve } from 'node:path'
 
 import { NativeBackend, findWorker } from './native.js'
 import {
-  MAX_JSON_RESPONSE_BYTES,
+  MAX_JSON_BYTES,
   VERSION,
   encodeOptions,
   invalidOptions,
-  maxResponseBytes,
 } from './protocol.js'
 import type {
   Backend,
@@ -223,8 +222,8 @@ export interface OutputFormats {
   gif: { supported: true }
   /** Needs libavif (see `Pool.outputFormats()`). */
   avif:
-    | { supported: true; library?: AvifLibrary }
-    | { supported: false; reason: AvifUnsupportedReason; message: string }
+  | { supported: true; library?: AvifLibrary }
+  | { supported: false; reason: AvifUnsupportedReason; message: string }
 }
 
 // make sure any changes to OutputInfo is documented in the repo's README.md
@@ -430,7 +429,7 @@ function createBackend(options: PoolOptions): Backend {
     if ('mismatched' in found) {
       throw unavailable(
         `${context}${found.mismatched} doesn't match this package's version. Install ` +
-          `${WASM_PACKAGE}@${VERSION} to use the wasm backend.`,
+        `${WASM_PACKAGE}@${VERSION} to use the wasm backend.`,
       )
     }
     return new WasmBackend({
@@ -543,11 +542,12 @@ export class Pool {
         kind === 'transform' ? (options as Unchecked<TransformOptions>).format : undefined,
       timeoutMs,
       decodeTimeoutMs,
-      // Only transforms have data.
+      // The worker only checks the encoded image against `limitOutputBytes`, so allow for the
+      // JSON's 4-byte length and the JSON too. A `limitOutputBytes` of 0 is no limit.
       maxResponseBytes:
-        kind === 'transform'
-          ? maxResponseBytes(limitOutputBytes ?? DEFAULT_LIMIT_OUTPUT_BYTES)
-          : MAX_JSON_RESPONSE_BYTES,
+        limitOutputBytes === 0
+          ? Number.MAX_SAFE_INTEGER
+          : 4 + MAX_JSON_BYTES + (limitOutputBytes ?? DEFAULT_LIMIT_OUTPUT_BYTES),
       signal,
     })
     if (result.aborted) {
@@ -598,9 +598,9 @@ export class Pool {
       gif: { supported: true },
       avif: avif.supported
         ? {
-            supported: true,
-            library: { file: avif.library, version: avif.version, codecs: avif.codecs },
-          }
+          supported: true,
+          library: { file: avif.library, version: avif.version, codecs: avif.codecs },
+        }
         : { supported: false, reason: avif.reason, message: avif.message },
     }
     return formats satisfies Record<OutputFormat, unknown>

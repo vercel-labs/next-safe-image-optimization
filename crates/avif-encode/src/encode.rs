@@ -87,31 +87,53 @@ mod native {
 
     use super::*;
 
-    struct ImageGuard<'a>(*mut sys::avifImage, &'a LibAvif);
+    /// An owned 8-bit `avifImage`, never null.
+    struct AvifImage<'a>(*mut sys::avifImage, &'a LibAvif);
 
-    impl Drop for ImageGuard<'_> {
+    impl<'a> AvifImage<'a> {
+        fn try_new(
+            lib: &'a LibAvif,
+            width: u32,
+            height: u32,
+            yuv_format: sys::avifPixelFormat,
+        ) -> Result<Self, EncodeError> {
+            // SAFETY: returns a new image, or null.
+            let image = unsafe { lib.avifImageCreate(width, height, 8, yuv_format) };
+            // Checked here, since `avifImageDestroy` dereferences null.
+            if image.is_null() {
+                return Err(EncodeError("out of memory".into()));
+            }
+            Ok(Self(image, lib))
+        }
+    }
+
+    impl Drop for AvifImage<'_> {
         fn drop(&mut self) {
             // SAFETY: from `avifImageCreate`, not null, destroyed once.
             unsafe { self.1.avifImageDestroy(self.0) }
         }
     }
 
-    struct EncoderGuard<'a>(*mut sys::avifEncoder, &'a LibAvif);
+    /// An owned `avifEncoder`, never null.
+    struct AvifEncoder<'a>(*mut sys::avifEncoder, &'a LibAvif);
 
-    impl Drop for EncoderGuard<'_> {
+    impl<'a> AvifEncoder<'a> {
+        fn try_new(lib: &'a LibAvif) -> Result<Self, EncodeError> {
+            // SAFETY: returns a new encoder, or null.
+            let encoder = unsafe { lib.avifEncoderCreate() };
+            // Checked here, since `avifEncoderDestroy` dereferences null.
+            if encoder.is_null() {
+                return Err(EncodeError("out of memory".into()));
+            }
+            Ok(Self(encoder, lib))
+        }
+    }
+
+    impl Drop for AvifEncoder<'_> {
         fn drop(&mut self) {
             // SAFETY: from `avifEncoderCreate`, not null, destroyed once.
             unsafe { self.1.avifEncoderDestroy(self.0) }
         }
-    }
-
-    /// `avifRGBImage` is the only struct we allocate, and `avifRGBImageSetDefaults` writes all of it.
-    /// Its layout is the same in every 1.x release so far, but the padding makes sure a newer library
-    /// that adds fields can't write past it.
-    #[repr(C)]
-    struct PaddedRgbImage {
-        rgb: sys::avifRGBImage,
-        _reserved: [u8; 256],
     }
 
     fn result(lib: &LibAvif, what: &str, result: sys::avifResult) -> Result<(), EncodeError> {
@@ -165,14 +187,7 @@ mod native {
                 sys::AVIF_PIXEL_FORMAT_YUV420
             };
 
-            // SAFETY: returns a new image, or null.
-            let avif_image =
-                unsafe { lib.avifImageCreate(image.width, image.height, 8, yuv_format) };
-            // Before the guard: `avifImageDestroy` dereferences null.
-            if avif_image.is_null() {
-                return Err(EncodeError("out of memory".into()));
-            }
-            let avif_image = ImageGuard(avif_image, lib);
+            let avif_image = AvifImage::try_new(lib, image.width, image.height, yuv_format)?;
             // SAFETY: a valid image, whose fields are in every 1.x release.
             unsafe {
                 let img = &mut *avif_image.0;
@@ -208,34 +223,28 @@ mod native {
                     }
                 }
             } else {
-                let mut rgb = MaybeUninit::<PaddedRgbImage>::zeroed();
+                let mut rgb = MaybeUninit::<sys::avifRGBImage>::zeroed();
                 // SAFETY: zeroed is a valid `avifRGBImage` (integers and a null pointer), and
                 // `avifRGBImageSetDefaults` sets it from the image.
                 let mut rgb = unsafe {
-                    lib.avifRGBImageSetDefaults(&raw mut (*rgb.as_mut_ptr()).rgb, avif_image.0);
+                    lib.avifRGBImageSetDefaults(rgb.as_mut_ptr(), avif_image.0);
                     rgb.assume_init()
                 };
-                rgb.rgb.format = if image.layout.has_alpha() {
+                rgb.format = if image.layout.has_alpha() {
                     sys::AVIF_RGB_FORMAT_RGBA
                 } else {
                     sys::AVIF_RGB_FORMAT_RGB
                 };
                 // Only read: `avifImageRGBToYUV` takes a const `avifRGBImage`.
-                rgb.rgb.pixels = image.pixels.as_ptr().cast_mut();
-                rgb.rgb.rowBytes = image.width * image.layout.channels() as u32;
+                rgb.pixels = image.pixels.as_ptr().cast_mut();
+                rgb.rowBytes = image.width * image.layout.channels() as u32;
                 // SAFETY: `pixels` has `rowBytes * height` bytes in the format it describes.
                 result(lib, "converting to YUV", unsafe {
-                    lib.avifImageRGBToYUV(avif_image.0, &rgb.rgb)
+                    lib.avifImageRGBToYUV(avif_image.0, &rgb)
                 })?;
             }
 
-            // SAFETY: returns a new encoder, or null.
-            let encoder = unsafe { lib.avifEncoderCreate() };
-            // Before the guard: `avifEncoderDestroy` dereferences null.
-            if encoder.is_null() {
-                return Err(EncodeError("out of memory".into()));
-            }
-            let encoder = EncoderGuard(encoder, lib);
+            let encoder = AvifEncoder::try_new(lib)?;
             let quality = if options.lossless {
                 sys::AVIF_QUALITY_LOSSLESS as i32
             } else {

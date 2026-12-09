@@ -96,8 +96,9 @@ pub fn load(source: Source) -> Result<Avif, LoadError> {
 }
 
 fn check(name: String, library: Library) -> Result<Avif, LoadError> {
-    // SAFETY: the bindings' signatures are libavif 1.0's, which every 1.x release has. The library
-    // is never unloaded (`Avif` is only stored in `crate::LOADED`).
+    // SAFETY: We validate `avifVersion()` (below, assumed stable/safe), so we'll discard any
+    // incorrectly typed symbol pointers due to a version mismatch before they can be used. We do
+    // not unload the library, so we do not need to ensure the safety of any termination routines.
     let lib = unsafe { sys::LibAvif::from_library(library) }.map_err(|err| {
         // libloading's own message is only "dlsym failed". Its source is the platform's, which
         // names the symbol (except on Windows).
@@ -111,10 +112,20 @@ fn check(name: String, library: Library) -> Result<Avif, LoadError> {
         )
     })?;
 
-    // SAFETY: libavif returns a static string.
+    // SAFETY: libavif returns a static string. This ABI assumed to be stable across future major
+    // versions. It has been stable since 0.1.0.
     let version = unsafe { CStr::from_ptr(lib.avifVersion()) }
         .to_string_lossy()
         .into_owned();
+
+    // we must check the version before calling any other APIs to ensure the ABI is compatible
+    if version.split('.').next() != Some("1") {
+        return Err(LoadError::new(
+            LoadErrorReason::UnsupportedVersion,
+            format!("{name} is libavif {version}, but AVIF output needs libavif 1.x"),
+        ));
+    }
+
     let mut codecs = [0 as c_char; 256];
     // SAFETY: the buffer is 256 bytes, which it requires, and it's always null-terminated.
     let codecs = unsafe {
@@ -123,12 +134,7 @@ fn check(name: String, library: Library) -> Result<Avif, LoadError> {
     }
     .to_string_lossy()
     .into_owned();
-    if version.split('.').next() != Some("1") {
-        return Err(LoadError::new(
-            LoadErrorReason::UnsupportedVersion,
-            format!("{name} is libavif {version}, but AVIF output needs libavif 1.x"),
-        ));
-    }
+
     // SAFETY: just a lookup, which returns a static string or null.
     let aom =
         unsafe { lib.avifCodecName(sys::AVIF_CODEC_CHOICE_AOM, sys::AVIF_CODEC_FLAG_CAN_ENCODE) };
@@ -136,11 +142,11 @@ fn check(name: String, library: Library) -> Result<Avif, LoadError> {
         return Err(LoadError::new(
             LoadErrorReason::NoAomEncoder,
             format!(
-                "{name} (libavif {version}) can't encode with libaom, the only AV1 encoder that \
-                 works in the worker's sandbox (it has: {codecs})"
+                "{name} (libavif {version}) is required to support libaom, but it has: {codecs})"
             ),
         ));
     }
+
     Ok(Avif {
         info: Info {
             version,

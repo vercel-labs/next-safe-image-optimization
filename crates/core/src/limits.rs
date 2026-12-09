@@ -15,8 +15,9 @@ pub struct Limits {
     /// Maximum `width * height` of the input image.
     pub input_pixels: u64,
     /// Maximum memory in bytes that the worker may allocate while processing the request (enforced
-    /// by `ExitOnOom`, for Rust allocations). Also passed to `image`'s decoders, and checked
-    /// against the output size and the C encoders' estimated memory, which `ExitOnOom` can't see.
+    /// by `ExitOnOom`, for Rust allocations, and `nsio_c_malloc` and friends, for the C libraries').
+    /// Also passed to `image`'s decoders, and checked against the output size and the resampling
+    /// buffer, for a clearer error, and libavif's estimated memory, which nothing counts.
     pub memory: u64,
     /// Maximum size in bytes of the encoded image. The parent also enforces it, when it reads the
     /// response.

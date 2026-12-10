@@ -184,12 +184,16 @@ describe('limits', () => {
         .toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
-    // On noise, mozjpeg (C) needs about 1.07 MB, and jpeg-encoder 0.8 MB. Without counting
-    // mozjpeg's allocations, it would fit in about 0.62 MB.
+    // On noise, mozjpeg (C) needs about 1.07 MB. Without counting its allocations, it would fit in
+    // about 0.62 MB.
     const noisy = await fromRaw(noise(256, 256)).png().toBuffer()
-    await pool.prepare(noisy).limitAllocatorMemoryBytes(950_000).jpeg().toBuffer()
+    await pool
+      .prepare(noisy)
+      .limitAllocatorMemoryBytes(1_500_000)
+      .jpeg({ mozjpeg: true })
+      .toBuffer()
     await assertRejectsWithCode(
-      pool.prepare(noisy).limitAllocatorMemoryBytes(950_000).jpeg({ mozjpeg: true }).toBuffer(),
+      pool.prepare(noisy).limitAllocatorMemoryBytes(800_000).jpeg({ mozjpeg: true }).toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
   })

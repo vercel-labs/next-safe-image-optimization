@@ -104,8 +104,9 @@ fn main() {
             .is_some_and(|value| value == "1"),
     );
 
-    // A build with `CFLAGS` in its environment doesn't redirect libwebp's and mozjpeg's allocations
-    // (see `.cargo/config.toml`), so `limitAllocatorMemoryBytes` wouldn't cover them. Before
+    // A build without `.cargo/config.toml`'s `CFLAGS` (cargo only reads it when run from inside the
+    // repo) doesn't redirect libwebp's and mozjpeg's allocations, so `limitAllocatorMemoryBytes`
+    // wouldn't cover them. Before
     // forking (once per fork server), and while this is the only thread.
     if !nsio_core::c_allocations_are_counted() {
         exit_immediately(EXIT_SANDBOX_FAILED);

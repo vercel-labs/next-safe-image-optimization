@@ -9,12 +9,15 @@
 //! out, JS calls `nsio_free_response()`.
 //!
 //! A panic traps, and running out of memory calls `proc_exit` with `EXIT_OUT_OF_MEMORY`. Either way,
-//! JS discards the instance.
+//! JS discards the instance. If the C libraries' allocations aren't counted (see
+//! `nsio_core::c_allocations_are_counted`), the first request calls `proc_exit` with
+//! `EXIT_SANDBOX_FAILED`.
 
 use std::mem::ManuallyDrop;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-use nsio_core::protocol::{self, Frame};
+use nsio_core::protocol::{self, EXIT_SANDBOX_FAILED, Frame};
+use nsio_core::{c_allocations_are_counted, exit_immediately};
 
 #[global_allocator]
 static GLOBAL: nsio_core::ExitOnOom = nsio_core::ExitOnOom;
@@ -50,6 +53,13 @@ pub extern "C" fn nsio_alloc(len: usize) -> *mut u8 {
 /// `ptr` must come from `nsio_alloc(len)`, and the request must be fully written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nsio_handle(ptr: *mut u8, len: usize) -> *const u32 {
+    // See the native worker's startup check (`crates/worker/src/main.rs`). Here on the first
+    // request, because the module has no `main`.
+    static C_ALLOCATIONS_COUNTED: OnceLock<bool> = OnceLock::new();
+    if !*C_ALLOCATIONS_COUNTED.get_or_init(c_allocations_are_counted) {
+        exit_immediately(EXIT_SANDBOX_FAILED);
+    }
+
     // SAFETY: `nsio_alloc` allocated a `Vec` with capacity `len`, and JS initialized it.
     let request = unsafe { Vec::from_raw_parts(ptr, len, len) };
     let response = protocol::handle(request, decoded);

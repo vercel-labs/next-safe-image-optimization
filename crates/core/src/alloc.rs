@@ -65,6 +65,8 @@ pub(crate) fn check_room(bytes: usize) {
 /// is the global allocator, and the C libraries').
 #[doc(hidden)]
 pub fn allocated_bytes() -> usize {
+    // For `tests/c_alloc.rs`, which only calls this and the C libraries.
+    keep_c_allocator();
     ALLOCATED.load(Ordering::Relaxed)
 }
 

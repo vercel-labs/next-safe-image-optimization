@@ -13,7 +13,7 @@ fn c_allocations_are_counted() {
     assert!(!ptr.is_null());
     assert!(
         allocated_bytes() - before >= 1024 * 1024,
-        "libwebp's allocation wasn't counted (is CFLAGS set in the environment?)"
+        "libwebp's allocation wasn't counted (was it built without .cargo/config.toml's CFLAGS?)"
     );
     unsafe { libwebp_sys::WebPFree(ptr) };
     assert_eq!(allocated_bytes(), before);
@@ -22,7 +22,7 @@ fn c_allocations_are_counted() {
     let compress = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
     assert!(
         allocated_bytes() > before,
-        "mozjpeg's allocations weren't counted (is CFLAGS set in the environment?)"
+        "mozjpeg's allocations weren't counted (was it built without .cargo/config.toml's CFLAGS?)"
     );
     drop(compress);
     assert_eq!(allocated_bytes(), before);

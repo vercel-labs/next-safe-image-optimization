@@ -49,8 +49,3 @@ libwebp-sys = { version = "0.14.4", default-features = false }
 # AVIF with the system's libavif (and libaom), loaded at runtime. AVIF output is unsupported where
 # it isn't installed (and on wasm).
 nsio-avif-encode = { path = "../avif-encode" }
-
-[dev-dependencies]
-# Same as above, for `tests/c_alloc.rs`.
-libwebp-sys = { version = "0.14.4", default-features = false }
-mozjpeg = { version = "0.10.13", default-features = false }

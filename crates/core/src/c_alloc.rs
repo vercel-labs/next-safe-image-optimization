@@ -13,9 +13,10 @@ use crate::alloc::{allocated_bytes, check_room, grow, shrink};
 use crate::exit_immediately;
 use crate::protocol::EXIT_OUT_OF_MEMORY;
 
-/// Whether the C libraries' allocations count towards the limit. They don't if `CFLAGS` was set in
-/// the build's environment, which overrides `.cargo/config.toml`'s. The worker checks this at
-/// startup. Only reliable while no other thread allocates.
+/// Whether the C libraries' allocations count towards the limit. They don't if the build didn't use
+/// `.cargo/config.toml`'s `CFLAGS` (cargo only reads it when run from inside the repo, and a
+/// `CFLAGS_<target>` with `-U` would undo it). The native worker checks this at
+/// startup, and the wasm module on its first request. Only reliable while no other thread allocates.
 pub fn c_allocations_are_counted() -> bool {
     keep_c_allocator();
     let before = allocated_bytes();
@@ -94,15 +95,16 @@ unsafe extern "C" fn nsio_c_realloc(ptr: *mut c_void, size: usize) -> *mut c_voi
     if ptr.is_null() {
         return unsafe { nsio_c_malloc(size) };
     }
+    if size == 0 {
+        // Like glibc. Elsewhere (macOS, musl), `realloc(ptr, 0)` allocates a minimal block, so null
+        // would mean it failed, and `ptr` is still allocated.
+        unsafe { nsio_c_free(ptr) };
+        return std::ptr::null_mut();
+    }
     let old = unsafe { usable_size(ptr) };
     check_room(size.saturating_sub(old));
     let new = unsafe { libc::realloc(ptr, size) };
     if new.is_null() {
-        if size == 0 {
-            // glibc frees `ptr`, and returns null.
-            shrink(old);
-            return new;
-        }
         // `ptr` is still allocated, but nothing will free it.
         exit_immediately(EXIT_OUT_OF_MEMORY);
     }

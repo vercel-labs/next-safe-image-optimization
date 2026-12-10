@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Forces the allocator memory limit on Linux and WASM (in addition to platform memory limits). Can
+# be useful for testing those codepaths on Linux.
+force-count-allocations = []
+
 [dependencies]
 # Requests are JSON options followed by the input (see `protocol.rs`).
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }

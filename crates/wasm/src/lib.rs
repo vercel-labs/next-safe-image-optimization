@@ -8,16 +8,20 @@
 //! `u32`s, `[head pointer, head length, data pointer, data length]`. After copying the response
 //! out, JS calls `nsio_free_response()`.
 //!
+//! Before the first request, JS calls `nsio_set_memory_limit(bytes)` with the memory's maximum size
+//! (the pool's `limitMemoryBytes`), which bounds every allocation, including the C libraries'. The
+//! module only uses it for its own checks before allocating (see `nsio_core::set_memory_limit`).
+//!
 //! A panic traps, and running out of memory calls `proc_exit` with `EXIT_OUT_OF_MEMORY`. Either way,
-//! JS discards the instance. If the C libraries' allocations aren't counted (see
-//! `nsio_core::c_allocations_are_counted`), the first request calls `proc_exit` with
+//! JS discards the instance. With the `force-count-allocations` feature, the allocator also
+//! enforces the limit. If the C libraries don't allocate through `nsio_core`'s shims (see
+//! `nsio_core::c_allocations_are_shimmed`), the first request calls `proc_exit` with
 //! `EXIT_SANDBOX_FAILED`.
 
 use std::mem::ManuallyDrop;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-use nsio_core::protocol::{self, EXIT_SANDBOX_FAILED, Frame};
-use nsio_core::{c_allocations_are_counted, exit_immediately};
+use nsio_core::protocol::{self, Frame};
 
 #[global_allocator]
 static GLOBAL: nsio_core::ExitOnOom = nsio_core::ExitOnOom;
@@ -44,6 +48,11 @@ fn decoded() {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn nsio_set_memory_limit(bytes: u64) {
+    nsio_core::set_memory_limit(bytes);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn nsio_alloc(len: usize) -> *mut u8 {
     ManuallyDrop::new(Vec::<u8>::with_capacity(len)).as_mut_ptr()
 }
@@ -55,9 +64,11 @@ pub extern "C" fn nsio_alloc(len: usize) -> *mut u8 {
 pub unsafe extern "C" fn nsio_handle(ptr: *mut u8, len: usize) -> *const u32 {
     // See the native worker's startup check (`crates/worker/src/main.rs`). Here on the first
     // request, because the module has no `main`.
-    static C_ALLOCATIONS_COUNTED: OnceLock<bool> = OnceLock::new();
-    if !*C_ALLOCATIONS_COUNTED.get_or_init(c_allocations_are_counted) {
-        exit_immediately(EXIT_SANDBOX_FAILED);
+    {
+        static C_ALLOCATIONS_SHIMMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*C_ALLOCATIONS_SHIMMED.get_or_init(nsio_core::c_allocations_are_shimmed) {
+            nsio_core::exit_immediately(protocol::EXIT_SANDBOX_FAILED);
+        }
     }
 
     // SAFETY: `nsio_alloc` allocated a `Vec` with capacity `len`, and JS initialized it.

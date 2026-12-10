@@ -1,12 +1,14 @@
 use serde::Deserialize;
 use typeshare_annotation::typeshare;
 
+use crate::alloc::memory_limit;
 use crate::decode::InputFormat;
 use crate::error::{Error, Result};
 
 /// Same as sharp's default `limitInputPixels`.
 pub const DEFAULT_INPUT_PIXELS: u64 = 0x3FFF * 0x3FFF;
-/// Same as `image::Limits::default()`.
+/// The pool's default `limitMemoryBytes` (`DEFAULT_LIMIT_MEMORY_BYTES` in `packages/nsio/index.ts`),
+/// for a worker that wasn't given one, like in tests. Same as `image::Limits::default()`.
 pub const DEFAULT_MEMORY: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -14,10 +16,10 @@ pub const DEFAULT_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 pub struct Limits {
     /// Maximum `width * height` of the input image.
     pub input_pixels: u64,
-    /// Maximum memory in bytes that the worker may allocate while processing the request (enforced
-    /// by `ExitOnOom`, for Rust allocations, and `nsio_c_malloc` and friends, for the C libraries').
-    /// Also passed to `image`'s decoders, and checked against the output size and the resampling
-    /// buffer, for a clearer error, and libavif's estimated memory, which nothing counts.
+    /// The worker's memory limit (`set_memory_limit`), which the OS, the wasm memory, or
+    /// `ExitOnOom` enforces. Also passed to `image`'s decoders, and checked against the output size
+    /// (and on macOS and Windows, libavif's estimated memory), for a clearer error before
+    /// allocating.
     pub memory: u64,
     /// Maximum size in bytes of the encoded image. The parent also enforces it, when it reads the
     /// response.
@@ -45,7 +47,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             input_pixels: DEFAULT_INPUT_PIXELS,
-            memory: DEFAULT_MEMORY,
+            memory: memory_limit(),
             output_bytes: DEFAULT_OUTPUT_BYTES,
             input_formats: InputFormat::DEFAULT_ALLOWED.to_vec(),
             animated: Animated::FirstFrame,
@@ -72,7 +74,7 @@ impl Limits {
         }
         let pixels = u64::from(width) * u64::from(height);
         if pixels > self.input_pixels {
-            return Err(Error::LimitExceeded(format!(
+            return Err(Error::InputPixelsExceeded(format!(
                 "input image is {width}x{height} ({pixels} pixels), which exceeds the limit of \
                  {} pixels",
                 self.input_pixels
@@ -81,11 +83,14 @@ impl Limits {
         Ok(())
     }
 
+    /// For libavif's estimated memory, where nothing else limits it (see
+    /// `encode::avif::libavif_bytes`).
+    #[cfg(not(any(target_os = "linux", target_os = "wasi")))]
     pub fn check_alloc(&self, bytes: u64) -> Result<()> {
         if bytes > self.memory {
-            return Err(Error::LimitExceeded(format!(
-                "processing requires a {bytes} byte buffer, which exceeds the memory limit of {} \
-                 bytes",
+            return Err(Error::MemoryExceeded(format!(
+                "processing is estimated to require {bytes} bytes, which exceeds the memory limit \
+                 of {} bytes",
                 self.memory
             )));
         }
@@ -97,7 +102,7 @@ impl Limits {
         let bytes = width * height * f64::from(channels);
         let max_dim = f64::from(u32::MAX);
         if bytes.is_nan() || bytes > self.memory as f64 || width > max_dim || height > max_dim {
-            return Err(Error::LimitExceeded(format!(
+            return Err(Error::MemoryExceeded(format!(
                 "output image would be {width}x{height}, which exceeds the memory limit of {} bytes",
                 self.memory
             )));
@@ -107,7 +112,7 @@ impl Limits {
 
     pub fn check_output_bytes(&self, bytes: usize) -> Result<()> {
         if bytes as u64 > self.output_bytes {
-            return Err(Error::LimitExceeded(format!(
+            return Err(Error::OutputBytesExceeded(format!(
                 "output image is {bytes} bytes, which exceeds the output limit of {} bytes",
                 self.output_bytes
             )));

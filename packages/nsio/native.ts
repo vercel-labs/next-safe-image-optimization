@@ -9,8 +9,8 @@ import { resolve } from 'node:path'
 
 import { isMusl } from './musl.js'
 import {
-  EXIT_MEMORY_LIMIT,
   EXIT_OUT_OF_MEMORY,
+  OUT_OF_MEMORY_MESSAGE,
   EXIT_SANDBOX_FAILED,
   EXIT_VERSION_MISMATCH,
   VERSION,
@@ -23,7 +23,10 @@ import type { Job, PoolWorker, WorkerEvents, WorkerPoolOptions } from './worker-
 
 export interface NativeOptions extends WorkerPoolOptions {
   workerPath: string
-  /** Each worker's `RLIMIT_DATA` in bytes (Linux only), or 0 for no limit. */
+  /**
+   * Each worker's memory limit in bytes (`limitMemoryBytes`), or 0 for no limit: its
+   * `RLIMIT_DATA` on Linux, and enforced by its allocator elsewhere.
+   */
   memoryLimit: number
   /** Fork workers from a fork server, instead of spawning each one (unix only). Default: `true`. */
   forkServer?: boolean
@@ -157,12 +160,7 @@ function signalName(signal: number): string {
 function exitFailure(code: number | null, signal: string | null): WorkerError {
   switch (code) {
     case EXIT_OUT_OF_MEMORY:
-      return failure('ERR_OUT_OF_MEMORY', 'out of memory')
-    case EXIT_MEMORY_LIMIT:
-      return failure(
-        'ERR_LIMIT_EXCEEDED',
-        'Limit exceeded: processing allocated more than limitAllocatorMemoryBytes',
-      )
+      return failure('ERR_LIMIT_EXCEEDED_MEMORY', OUT_OF_MEMORY_MESSAGE)
     case EXIT_VERSION_MISMATCH:
       return failure('ERR_WORKER_SPAWN', "the worker binary doesn't match the package's version")
     case EXIT_SANDBOX_FAILED:

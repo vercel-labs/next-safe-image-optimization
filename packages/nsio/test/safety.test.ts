@@ -2,13 +2,31 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { deflateSync } from 'node:zlib'
 
-import { SafeImageOptimizationError, defaultPool } from '../dist/index.js'
+import { Pool, SafeImageOptimizationError, defaultPool } from '../dist/index.js'
 import { InputFormat } from '../dist/protocol.generated.js'
 import { InvalidResponseError, MAX_JSON_BYTES, decodeResponse } from '../dist/protocol.js'
 import { replaceAvifPrimary } from './avif.ts'
-import { assertRejectsWithCode, crc32, fromRaw, noise, pattern, sharp } from './helpers.ts'
+import {
+  assertOutOfMemory,
+  assertRejectsWithCode,
+  crc32,
+  enforcesMemoryLimit,
+  fromRaw,
+  pattern,
+  sharp,
+} from './helpers.ts'
 
 const pool = defaultPool()
+
+/** Runs `fn` with a single-worker pool with this `limitMemoryBytes`, and closes it. */
+async function withMemoryLimit(limitMemoryBytes: number, fn: (pool: Pool) => Promise<void>) {
+  const limited = new Pool({ maxWorkers: 1, limitMemoryBytes })
+  try {
+    await fn(limited)
+  } finally {
+    await limited.close()
+  }
+}
 
 function pngChunk(type: string, data: Buffer): Buffer {
   const length = Buffer.alloc(4)
@@ -49,29 +67,15 @@ describe('limits', () => {
     const input = await fromRaw(pattern(100, 100)).png().toBuffer()
     await assertRejectsWithCode(
       pool.prepare(input).limitInputPixels(9999).png().toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
+      'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
     )
     await assertRejectsWithCode(
       pool.prepare(input).limitInputPixels(9999).metadata(),
-      'ERR_LIMIT_EXCEEDED',
+      'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
     )
     await pool.prepare(input).limitInputPixels(10000).png().toBuffer()
     await pool.prepare(input).limitInputPixels(0).png().toBuffer()
     await pool.prepare(input).limitInputPixels(0).metadata()
-  })
-
-  test('limitAllocatorMemoryBytes', async () => {
-    const input = await fromRaw(pattern(100, 100)).png().toBuffer()
-    await assertRejectsWithCode(
-      pool.prepare(input).limitAllocatorMemoryBytes(20_000).png().toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
-    )
-    await pool
-      .prepare(input)
-      .limitAllocatorMemoryBytes(1024 * 1024)
-      .png()
-      .toBuffer()
-    await pool.prepare(input).limitAllocatorMemoryBytes(0).png().toBuffer()
   })
 
   test('limitOutputBytes', async () => {
@@ -83,7 +87,7 @@ describe('limits', () => {
         .limitOutputBytes(length - 1)
         .png()
         .toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
+      'ERR_LIMIT_EXCEEDED_OUTPUT_BYTES',
     )
     await pool.prepare(input).limitOutputBytes(length).png().toBuffer()
     await pool.prepare(input).limitOutputBytes(0).png().toBuffer()
@@ -92,111 +96,47 @@ describe('limits', () => {
     assert.throws(() => pool.prepare(input).limitOutputBytes('1' as never), TypeError)
   })
 
-  test('limitAllocatorMemoryBytes counts actual allocations, not just estimates', async () => {
-    // The decoded image (30 KB) fits, but not with the decoder's and encoder's buffers.
-    const input = await fromRaw(pattern(100, 100)).png().toBuffer()
-    await assert.rejects(
-      pool.prepare(input).limitAllocatorMemoryBytes(60_000).png().toBuffer(),
-      (error: unknown) => {
-        assert.ok(error instanceof SafeImageOptimizationError)
-        assert.equal(error.code, 'ERR_LIMIT_EXCEEDED')
-        assert.match(error.message, /allocated more than limitAllocatorMemoryBytes/)
-        return true
-      },
-    )
-    // The worker that exceeded the limit was replaced.
-    await pool.prepare(input).png().toBuffer()
-  })
-
   test('default pixel limit rejects huge declared dimensions before allocating', async () => {
-    for (const [width, height] of [
-      [100_000, 100_000],
-      [0x7fffffff, 1],
-    ]) {
+    // 1.2 GB decoded: on 32-bit targets (wasm), the PNG decoder fails with a memory error before
+    // the pixel limit is checked if the decoded size overflows `usize`.
+    await assertRejectsWithCode(
+      pool.prepare(pngWithDimensions(20_000, 20_000)).png().toBuffer(),
+      'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
+    )
+    // Without the pixel limit, the PNG decoder rejects a 6 GB row while reading the header.
+    await assertRejectsWithCode(
+      pool.prepare(pngWithDimensions(0x7fffffff, 1)).limitInputPixels(0).png().toBuffer(),
+      'ERR_LIMIT_EXCEEDED_MEMORY',
+    )
+  })
+
+  test(
+    'default memory limit rejects large images within the pixel limit',
+    { skip: !enforcesMemoryLimit },
+    async () => {
+      // 16000x16000 RGB is 768 MB, over the 512 MiB default.
       await assertRejectsWithCode(
-        pool.prepare(pngWithDimensions(width, height)).png().toBuffer(),
-        'ERR_LIMIT_EXCEEDED',
+        pool.prepare(pngWithDimensions(16_000, 16_000)).png().toBuffer(),
+        'ERR_LIMIT_EXCEEDED_MEMORY',
       )
-    }
-  })
+    },
+  )
 
-  test('default memory limit rejects large images within the pixel limit', async () => {
-    // 16000x16000 RGB is 768 MB, over the 512 MiB default.
-    await assertRejectsWithCode(
-      pool.prepare(pngWithDimensions(16_000, 16_000)).png().toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
-    )
-  })
-
-  test('resampling buffers count against the memory limit', async () => {
-    // Resizing 4000000x2 to 3000000x2 needs a 128 MB intermediate buffer (16 bytes per pixel),
-    // much more than the decoded image (24 MB) and the output (18 MB).
-    const width = 4_000_000
-    const ihdr = Buffer.alloc(13)
-    ihdr.writeUInt32BE(width, 0)
-    ihdr.writeUInt32BE(2, 4)
-    ihdr[8] = 8 // bit depth
-    ihdr[9] = 2 // RGB
-    const input = Buffer.concat([
-      Buffer.from('89504e470d0a1a0a', 'hex'),
-      pngChunk('IHDR', ihdr),
-      pngChunk('IDAT', deflateSync(Buffer.alloc((1 + width * 3) * 2))),
-      pngChunk('IEND', Buffer.alloc(0)),
-    ])
-    assert.deepEqual(
-      await pool
-        .prepare(input)
-        .metadata()
-        .then((m) => [m.width, m.height]),
-      [width, 2],
-    )
-    await assert.rejects(
-      pool
-        .prepare(input)
-        .limitAllocatorMemoryBytes(96 * 1024 * 1024)
-        .resize({ width: 3_000_000 })
-        .png()
-        .toBuffer(),
-      // Checked before resizing, not by the allocator.
-      (error: Error & { code?: string }) =>
-        error.code === 'ERR_LIMIT_EXCEEDED' && /byte buffer/.test(error.message),
-    )
-  })
-
-  test('encoder memory counts against the memory limit', async () => {
-    const input = await fromRaw(pattern(256, 256)).png().toBuffer()
-    // Lossless WebP (C) needs much more memory than PNG and jpeg-encoder for the same image.
-    await pool
-      .prepare(input)
-      .limitAllocatorMemoryBytes(1024 * 1024)
-      .png()
-      .toBuffer()
-    await pool
-      .prepare(input)
-      .limitAllocatorMemoryBytes(1024 * 1024)
-      .jpeg()
-      .toBuffer()
-    await assertRejectsWithCode(
-      pool
-        .prepare(input)
-        .limitAllocatorMemoryBytes(1024 * 1024)
-        .webp({ lossless: true })
-        .toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
-    )
-    // On noise, mozjpeg (C) needs about 1.07 MB. Without counting its allocations, it would fit in
-    // about 0.62 MB.
-    const noisy = await fromRaw(noise(256, 256)).png().toBuffer()
-    await pool
-      .prepare(noisy)
-      .limitAllocatorMemoryBytes(1_500_000)
-      .jpeg({ mozjpeg: true })
-      .toBuffer()
-    await assertRejectsWithCode(
-      pool.prepare(noisy).limitAllocatorMemoryBytes(800_000).jpeg({ mozjpeg: true }).toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
-    )
-  })
+  test(
+    'encoder memory counts against the memory limit',
+    { skip: !enforcesMemoryLimit },
+    async () => {
+      // 12 MB of pixels. PNG needs about 15 MiB in total, mozjpeg (C) about 39 MiB, and lossless
+      // WebP (C) about 72 MiB.
+      const input = await fromRaw(pattern(2048, 2048)).png().toBuffer()
+      await withMemoryLimit(24 * 1024 * 1024, async (small) => {
+        await small.prepare(input).png().toBuffer()
+        // Not a crash: libjpeg's error handler would panic if its allocations failed.
+        await assertOutOfMemory(small.prepare(input).jpeg({ mozjpeg: true }).toBuffer())
+        await assertOutOfMemory(small.prepare(input).webp({ lossless: true }).toBuffer())
+      })
+    },
+  )
 
   test('WebP frames must match the canvas', async () => {
     const valid = await fromRaw(pattern(64, 64)).webp().toBuffer()
@@ -235,7 +175,7 @@ describe('limits', () => {
       await pool.prepare(input).png().toBuffer()
     } catch (error) {
       assert.ok(
-        error instanceof SafeImageOptimizationError && error.code === 'ERR_LIMIT_EXCEEDED',
+        error instanceof SafeImageOptimizationError && error.code === 'ERR_LIMIT_EXCEEDED_MEMORY',
         String(error),
       )
     }
@@ -251,7 +191,7 @@ describe('limits', () => {
       Buffer.from([0x2c, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0]),
       Buffer.from([2, 2, 0x4c, 0x01, 0, 0x3b]),
     ])
-    await assertRejectsWithCode(pool.prepare(gif).png().toBuffer(), 'ERR_LIMIT_EXCEEDED')
+    await assertRejectsWithCode(pool.prepare(gif).png().toBuffer(), 'ERR_LIMIT_EXCEEDED_MEMORY')
   })
 
   test('progressive JPEGs with many empty scans do bounded work', async () => {
@@ -287,11 +227,11 @@ describe('limits', () => {
     const input = await fromRaw(pattern(100, 100)).avif().toBuffer()
     await assertRejectsWithCode(
       pool.prepare(input).limitInputPixels(9999).metadata(),
-      'ERR_LIMIT_EXCEEDED',
+      'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
     )
     await assertRejectsWithCode(
       pool.prepare(input).limitInputPixels(9999).png().toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
+      'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
     )
     await pool.prepare(input).limitInputPixels(10000).png().toBuffer()
   })
@@ -326,19 +266,21 @@ describe('limits', () => {
     )
   })
 
-  test('AVIF decoder memory counts against the memory limit', async () => {
-    // 4:4:4 frames are 3 bytes per pixel, counted twice for film grain, plus the RGB output.
-    const input = await fromRaw(pattern(256, 256)).avif().toBuffer()
-    await assertRejectsWithCode(
-      pool.prepare(input).limitAllocatorMemoryBytes(400_000).png().toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
-    )
-    await pool
-      .prepare(input)
-      .limitAllocatorMemoryBytes(1024 * 1024)
-      .png()
-      .toBuffer()
-  })
+  test(
+    'AVIF decoder memory counts against the memory limit',
+    { skip: !enforcesMemoryLimit },
+    async () => {
+      // Decoding 2048x2048 needs about 30 MiB in total, and 4096x4096 about 120 MiB (4:4:4 frames
+      // are 3 bytes per pixel, counted twice for film grain, plus the RGB output). The limit is
+      // above wasm's minimum memory (32 MiB), which smaller limits are raised to.
+      const fits = await fromRaw(pattern(2048, 2048)).avif().toBuffer()
+      const large = await fromRaw(pattern(4096, 4096)).avif().toBuffer()
+      await withMemoryLimit(64 * 1024 * 1024, async (small) => {
+        await small.prepare(fits).png().toBuffer()
+        await assertOutOfMemory(small.prepare(large).png().toBuffer())
+      })
+    },
+  )
 
   test('YCbCr TIFFs are rejected', async () => {
     // sharp (like most encoders) writes JPEG-compressed TIFFs as YCbCr, which `image` doesn't
@@ -437,7 +379,8 @@ describe('malformed input never crashes or panics', () => {
   }
   const allowed = new Set([
     'ERR_DECODE_FAILED',
-    'ERR_LIMIT_EXCEEDED',
+    'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
+    'ERR_LIMIT_EXCEEDED_MEMORY',
     'ERR_UNSUPPORTED_INPUT_FORMAT',
   ])
 

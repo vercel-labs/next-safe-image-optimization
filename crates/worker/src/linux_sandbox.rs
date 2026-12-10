@@ -3,9 +3,10 @@
 
 use std::io;
 
-/// Sets the hard (and soft) `RLIMIT_DATA`. Unlike the allocator's limit, this also covers libavif
-/// and libaom (loaded at runtime, so they allocate with the system's `malloc`), but it can't
-/// distinguish going over the limit from any other allocation failure.
+/// Sets the hard (and soft) `RLIMIT_DATA`, which enforces `limitMemoryBytes` on Linux, for every
+/// allocation: Rust's, the C libraries', and libavif's and libaom's (loaded at runtime). Allocations
+/// past it fail, so `ExitOnOom` exits with `EXIT_OUT_OF_MEMORY`, but it can't distinguish going
+/// over the limit from any other allocation failure.
 ///
 /// Linux counts private writable mappings (so all of `malloc`'s memory, but not code or address
 /// space that's only reserved). Not on macOS, which counts all reserved address space (hundreds of

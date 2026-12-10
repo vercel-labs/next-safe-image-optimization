@@ -11,7 +11,13 @@ import { NativeBackend } from '../dist/native.js'
 import { VERSION } from '../dist/protocol.js'
 import type { RequestKind, RunResult } from '../dist/protocol.js'
 import { findWasm } from '../dist/wasm.js'
-import { assertRejectsWithCode, fromRaw, pattern } from './helpers.ts'
+import {
+  assertOutOfMemory,
+  assertRejectsWithCode,
+  enforcesMemoryLimit,
+  fromRaw,
+  pattern,
+} from './helpers.ts'
 
 const backend = defaultPool().backend
 
@@ -252,38 +258,31 @@ describe('pool', () => {
     assert.ok(performance.now() - start < 20_000)
   })
 
-  // The OS enforces it on Linux, and wasm enforces it everywhere. QEMU's user mode emulation (CI's
-  // riscv64 tests) ignores `RLIMIT_DATA`, which would also limit QEMU's own allocations.
-  const enforcesProcessMemory =
-    backend === 'wasm' || (process.platform === 'linux' && process.env.NSIO_TEST_QEMU !== '1')
   test(
-    'limitProcessMemoryBytes is enforced, and the worker is replaced',
-    { skip: !enforcesProcessMemory },
+    'limitMemoryBytes is enforced, and the worker is replaced',
+    { skip: !enforcesMemoryLimit },
     async () => {
-      const pool = new Pool({ maxWorkers: 1, limitProcessMemoryBytes: 48 * 1024 * 1024 })
-      // 75 MB of pixels. `limitAllocatorMemoryBytes` allows it, so the allocator doesn't stop it first.
-      const large = await fromRaw(pattern(5000, 5000)).png().toBuffer()
-      await assertRejectsWithCode(
-        pool
-          .prepare(large)
-          .limitAllocatorMemoryBytes(2 ** 30)
-          .png()
-          .toBuffer(),
-        'ERR_OUT_OF_MEMORY',
-      )
-      const small = await fromRaw(pattern(30, 30)).png().toBuffer()
-      await pool.prepare(small).png().toBuffer()
+      const pool = new Pool({ maxWorkers: 1, limitMemoryBytes: 48 * 1024 * 1024 })
+      const unlimited = new Pool({ maxWorkers: 1, limitMemoryBytes: 0 })
+      try {
+        // 30 MB of pixels, decoded and then encoded. Each buffer is under the limit, so nothing
+        // rejects it up front, but the worker runs out of memory.
+        const large = await fromRaw(noise(3200, 3200)).png({ compressionLevel: 1 }).toBuffer()
+        await assertOutOfMemory(pool.prepare(large).png({ compressionLevel: 0 }).toBuffer())
+        const small = await fromRaw(pattern(30, 30)).png().toBuffer()
+        await pool.prepare(small).png().toBuffer()
+        await unlimited.prepare(large).png({ compressionLevel: 0 }).toBuffer()
+      } finally {
+        await Promise.all([pool.close(), unlimited.close()])
+      }
     },
   )
 
-  test('limitProcessMemoryBytes is validated', () => {
-    for (const limitProcessMemoryBytes of [-1, 1.5, NaN, true, false]) {
-      assert.throws(
-        () => new Pool({ limitProcessMemoryBytes: limitProcessMemoryBytes as never }),
-        TypeError,
-      )
+  test('limitMemoryBytes is validated', () => {
+    for (const limitMemoryBytes of [-1, 1.5, NaN, true, false]) {
+      assert.throws(() => new Pool({ limitMemoryBytes: limitMemoryBytes as never }), TypeError)
     }
-    new Pool({ limitProcessMemoryBytes: 0 })
+    new Pool({ limitMemoryBytes: 0 })
   })
 })
 
@@ -672,7 +671,7 @@ describe(
     })
 
     test('exit codes', async () => {
-      await assertFails(run(worker('exit 86')), 'ERR_OUT_OF_MEMORY')
+      await assertFails(run(worker('exit 86')), 'ERR_LIMIT_EXCEEDED_MEMORY')
       await assertFails(run(worker('exit 87')), 'ERR_WORKER_SPAWN')
       await assertFails(run(worker('exit 88')), 'ERR_WORKER_SPAWN')
       await assertFails(run(worker('exit 1')), 'ERR_WORKER_CRASHED')
@@ -686,7 +685,7 @@ describe(
 
     test('a fork server that fails to start', async () => {
       const fork = (script: string) => run(worker(script), undefined, true)
-      await assertFails(fork('exit 86'), 'ERR_OUT_OF_MEMORY')
+      await assertFails(fork('exit 86'), 'ERR_LIMIT_EXCEEDED_MEMORY')
       await assertFails(fork('exit 87'), 'ERR_WORKER_SPAWN')
       await assertFails(fork('exit 88'), 'ERR_WORKER_SPAWN')
       await assertFails(fork('exit 0'), 'ERR_WORKER_CRASHED')

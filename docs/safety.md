@@ -23,7 +23,7 @@ Image processing never runs on the main Node.js thread or in the main process's 
 - **Native backend (default):** each worker is a separate OS process communicating with Node.js over pipes.
 - **WebAssembly backend:** each worker is a Node.js worker thread running an isolated WebAssembly instance (see [WebAssembly backend](wasm.md)).
 
-If a worker panics, aborts, or runs out of memory while handling an image, only that worker exits. The pool rejects that image's promise with `ERR_WORKER_CRASHED` or `ERR_OUT_OF_MEMORY` and starts a new worker for subsequent images.
+If a worker panics, aborts, or runs out of memory while handling an image, only that worker exits. The pool rejects that image's promise with `ERR_WORKER_CRASHED` (or `ERR_LIMIT_EXCEEDED_MEMORY`, if it exceeded the memory limit or ran out of memory) and starts a new worker for subsequent images.
 
 Input buffers are copied before processing begins so JavaScript code cannot modify the input while a worker is reading it, and every response from a worker is validated before being returned to the caller.
 
@@ -35,7 +35,7 @@ On Linux (`x64`, `arm64`, and `riscv64`), each worker installs a [`seccomp` syst
 
 If a Linux worker fails to install its `seccomp` filter on a supported platform, it exits immediately and requests fail with `ERR_WORKER_SPAWN` unless `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1` is set.
 
-Linux and WebAssembly enforce platform-level memory limits. On Linux, this is accomplished using [`RLIMIT_DATA`].
+On Linux, each worker also enforces the pool's `limitMemoryBytes` at the OS level using [`RLIMIT_DATA`] (see [Memory and CPU limits](#memory-and-cpu-limits)).
 
 [`RLIMIT_DATA`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-struct-rlimit64
 
@@ -50,8 +50,13 @@ Forking makes starting replacement workers much faster, with one trade-off: fork
 Resource limits prevent a single image from exhausting server memory or CPU time:
 
 - **Input dimensions (`limitInputPixels()`, default ~268 megapixels):** Rejects images whose `width * height` exceeds the limit before decoding pixels. For SVGs, this applies to both the declared SVG dimensions and the rendered output dimensions. However, raster images embedded inside an SVG (`<image href="data:...">`) are decoded during SVG rendering and are only bounded by the memory and timeout limits below.
-- **Per-image memory (`limitAllocatorMemoryBytes()`, default 512 MiB):** Caps the total memory a worker may allocate for a single image, including the input buffer, intermediate resize buffers, and the C encoders' (`libwebp` and `mozjpeg`) working memory, which they allocate through the same allocator. Exceeding this limit stops the worker and rejects with `ERR_LIMIT_EXCEEDED`. Before calling `libavif`, which is loaded at runtime (so its allocations aren't counted), the worker also checks its estimated working memory against this limit.
-- **Per-worker memory (`limitProcessMemoryBytes`, default 768 MiB):** A hard limit on each worker's total memory, covering both Rust allocations and the C encoders. This is enforced by the OS on Linux ([`RLIMIT_DATA`]) and by the WebAssembly runtime on all platforms when using the `wasm` backend. It is not currently enforced for native workers on macOS or Windows. Exceeding it rejects with `ERR_OUT_OF_MEMORY` (not `ERR_LIMIT_EXCEEDED`), because the worker can't tell it apart from the system running out of memory.
+- **Worker memory (the pool's `limitMemoryBytes`, default 512 MiB):** Caps each worker's memory, including the input buffer, intermediate buffers, and the C encoders' working memory. Exceeding it stops the worker and rejects with `ERR_LIMIT_EXCEEDED_MEMORY`. Since each worker processes one image at a time, this is also a per-image limit, but images processed in parallel by different workers can use up to `maxWorkers` times as much. How it's enforced depends on the platform:
+  - **Linux:** by the OS ([`RLIMIT_DATA`]), for all of the worker's memory, including `libwebp`, `mozjpeg`, and `libavif`.
+  - **WebAssembly (all platforms):** by the WebAssembly runtime, as each instance's maximum memory size.
+  - **macOS and Windows:** by the worker's allocator, which tracks live Rust allocations as well as `libwebp` and `mozjpeg` (compiled to allocate through it). Because `libavif` is loaded at runtime, its allocations aren't tracked; instead, AVIF encoding checks an estimate of its working memory against the limit beforehand.
+
+  Before allocating, decoders and resizing also reject output buffers that exceed this limit on their own, producing a more specific error message.
+
 - **Output size (`limitOutputBytes()`, default 128 MiB):** Caps the size of the encoded image and the maximum response size the main process will buffer from a worker.
 - **Processing time (`timeoutMs()`):** Limits how long a worker may spend on one image (starting when a worker picks up the request). If the timer expires, the worker is forcibly terminated and the request fails with `ERR_TIMEOUT`. The default is 7 seconds, like Next.js's.
 - **Decoding time (`decodeTimeoutMs()`):** Decoding is usually much faster than encoding, so this secondary timeout can be much stricter than `timeoutMs()`. The default is half of `timeoutMs()`. For `metadata()`, the shorter of `timeoutMs` and `decodeTimeoutMs` applies.

@@ -94,16 +94,14 @@ describe('resize matches sharp', () => {
     await assertSimilar(ours, theirs, 4, 4)
   })
 
-  test('rejects outputs over the memory limit', async () => {
+  test('rejects outputs over the memory limit before resizing', async () => {
     const input = await photo()
+    // 20000x20000 RGB is 1.2 GB, over the default 512 MiB.
     await assert.rejects(
-      pool
-        .prepare(input)
-        .limitAllocatorMemoryBytes(1024 * 1024)
-        .resize({ width: 1000, height: 1000 })
-        .jpeg()
-        .toBuffer(),
-      (error: { code?: string }) => error.code === 'ERR_LIMIT_EXCEEDED',
+      pool.prepare(input).resize({ width: 20_000, height: 20_000 }).jpeg().toBuffer(),
+      (error: Error & { code?: string }) =>
+        error.code === 'ERR_LIMIT_EXCEEDED_MEMORY' &&
+        /exceeds the memory limit/.test(error.message),
     )
   })
 })

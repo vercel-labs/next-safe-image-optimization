@@ -82,9 +82,9 @@ impl Svg {
         let (width, height) = (width as u32, height as u32);
         // The pixel limit applies to what's rendered, too.
         limits.check_input_pixels(width, height)?;
-        let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| {
-            Error::LimitExceeded(format!("SVG can't be rendered at {width}x{height}"))
-        })?;
+        // `None` means the size overflows tiny-skia's arithmetic, not that memory ran out.
+        let mut pixmap = tiny_skia::Pixmap::new(width, height)
+            .ok_or_else(|| Error::Decode(format!("SVG can't be rendered at {width}x{height}")))?;
         let transform = tiny_skia::Transform::from_scale(
             width as f32 / size.width(),
             height as f32 / size.height(),
@@ -189,7 +189,7 @@ mod tests {
         assert!(svg.render(2.0, &limits).is_ok());
         assert!(matches!(
             svg.render(3.0, &limits),
-            Err(Error::LimitExceeded(_))
+            Err(Error::InputPixelsExceeded(_))
         ));
     }
 

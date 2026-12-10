@@ -22,16 +22,14 @@ use nsio_avif_encode::LoadErrorReason;
 use serde::Serialize;
 use typeshare_annotation::typeshare;
 
-use crate::alloc::set_memory_limit;
 use crate::decode::InputFormat;
 use crate::encode::OutputFormat;
 use crate::error::{Error, ErrorCode, Result};
-use crate::limits::Limits;
 use crate::pipeline;
 use crate::request::{self, Request};
 
-/// Worker exit codes, besides 0 (stdin closed). `EXIT_OUT_OF_MEMORY` and `EXIT_MEMORY_LIMIT` are
-/// also defined in `crates/core/src/alloc.c`.
+/// Worker exit codes, besides 0 (stdin closed). `EXIT_OUT_OF_MEMORY` is also defined in
+/// `crates/core/src/alloc.c`.
 #[typeshare]
 pub const EXIT_OUT_OF_MEMORY: i32 = 86;
 #[typeshare]
@@ -40,9 +38,6 @@ pub const EXIT_VERSION_MISMATCH: i32 = 87;
 pub const EXIT_SANDBOX_FAILED: i32 = 88;
 #[typeshare]
 pub const EXIT_INVALID_FRAME: i32 = 89;
-/// Allocations exceeded the request's `limitAllocatorMemoryBytes` (see `alloc.rs`).
-#[typeshare]
-pub const EXIT_MEMORY_LIMIT: i32 = 90;
 
 /// Error messages are truncated to this many characters, which keeps the JSON well within the JS
 /// wrapper's limit (`MAX_JSON_BYTES` in `packages/nsio/protocol.ts`).
@@ -190,8 +185,6 @@ pub struct Frame {
 /// input is decoded (unless decoding fails).
 pub fn handle(request: Vec<u8>, on_decoded: impl FnOnce()) -> Frame {
     let result = run(request, on_decoded);
-    // The next request's input is read before its limit is known.
-    set_memory_limit(usize::MAX);
     let (response, data) = result.unwrap_or_else(|err| {
         let response = Response::Error(ErrorResponse {
             code: err.code(),
@@ -228,7 +221,6 @@ fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec
     Ok(match request_options {
         Request::Transform(options) => {
             let pipeline = request::parse_pipeline(options)?;
-            limit_allocator_memory(&pipeline.limits);
             let output = pipeline::run(input, &pipeline, on_decoded)?;
             let encoded = output.encoded;
             let response = Response::Transform(TransformResponse {
@@ -241,7 +233,6 @@ fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec
         }
         Request::Metadata(options) => {
             let limits = request::parse_limits(Some(options))?;
-            limit_allocator_memory(&limits);
             let header = pipeline::metadata(&input, &limits)?;
             let response = Response::Metadata(MetadataResponse {
                 format: header.format,
@@ -260,11 +251,6 @@ fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec
             (response, Vec::new())
         }
     })
-}
-
-/// The limit covers everything the worker has allocated, including the request itself.
-fn limit_allocator_memory(limits: &Limits) {
-    set_memory_limit(usize::try_from(limits.memory).unwrap_or(usize::MAX));
 }
 
 #[cfg(test)]

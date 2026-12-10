@@ -96,24 +96,29 @@ export interface PoolOptions {
    */
   disableLibAvif?: boolean
   /**
-   * The maximum memory usage of each worker in bytes, enforced by the OS or platform. This option
-   * is only supported on Linux or when using WASM.
+   * The maximum memory each worker may use, in bytes, including the input image. A worker that
+   * exceeds it is stopped, and its image fails with `ERR_LIMIT_EXCEEDED_MEMORY`.
    *
-   * This is a backstop for `limitAllocatorMemoryBytes()`, and should be set to a larger value. It
-   * covers non-Rust image codecs (`libwebp`, `mozjpeg`, and `libavif`).
+   * - On Linux, this is enforced by the OS using [`RLIMIT_DATA`], covering all of the worker's
+   *   memory, including the C encoders (`libwebp`, `mozjpeg`, and `libavif`).
+   * - On WASM, this is the maximum size of each instance's [`WebAssembly.Memory`] (at least
+   *   32 MiB).
+   * - On macOS and Windows, the worker's allocator tracks live allocations, including the C
+   *   encoders `libwebp` and `mozjpeg`. Because `libavif` is loaded at runtime, its allocations
+   *   aren't tracked; instead, AVIF encoding checks an estimate of its working memory against
+   *   this limit.
+   *
+   * Before allocating, decoders and resizing also reject output buffers that exceed this limit on
+   * their own, producing a more specific error message.
    *
    * 0 means no limit (not recommended).
-   *
-   * - On Linux, this is enforced using [`RLIMIT_DATA`].
-   * - On WASM, this is enforced by configuring the maximum number of pages when constructing
-   *   [`WebAssembly.Memory`].
    *
    * [`RLIMIT_DATA`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-struct-rlimit64
    * [`WebAssembly.Memory`]: https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/Memory
    *
-   * Default: 768 MiB
+   * Default: 512 MiB
    */
-  limitProcessMemoryBytes?: number
+  limitMemoryBytes?: number
 }
 
 /**
@@ -263,14 +268,17 @@ export interface ToBufferOptions extends MetadataOptions {
  * - `ERR_UNSUPPORTED_OUTPUT_FORMAT`: the output format isn't supported: AVIF without libavif (see
  *   `Pool.outputFormats()`).
  * - `ERR_ANIMATED`: the input is animated, with `animated('reject')`.
- * - `ERR_LIMIT_EXCEEDED`: the image exceeded `limitInputPixels()`, `limitAllocatorMemoryBytes()`, or
- *   `limitOutputBytes()`.
+ * - `ERR_LIMIT_EXCEEDED_INPUT_PIXELS`: the input image exceeded `limitInputPixels()` (or a
+ *   decoder's own maximum dimensions).
+ * - `ERR_LIMIT_EXCEEDED_OUTPUT_BYTES`: the encoded image exceeded `limitOutputBytes()`.
+ * - `ERR_LIMIT_EXCEEDED_MEMORY`: processing would exceed, or exceeded, the pool's
+ *   `limitMemoryBytes` (or the worker ran out of memory for another reason, such as the system
+ *   running out). Best-effort: an encoder that runs out of memory (AVIF's, in particular) may
+ *   fail with `ERR_ENCODE_FAILED` instead.
  * - `ERR_DECODE_FAILED`, `ERR_ENCODE_FAILED`: the input is invalid, or encoding failed.
  * - `ERR_INTERNAL`: a bug.
  * - `ERR_TIMEOUT`: processing took longer than `timeoutMs()`, or decoding took longer than
  *   `decodeTimeoutMs()`.
- * - `ERR_OUT_OF_MEMORY`: the worker ran out of memory, either because it exceeded the pool's
- *   `limitProcessMemoryBytes`, or because the system did.
  * - `ERR_WORKER_CRASHED`: the worker crashed, or sent an invalid response.
  * - `ERR_WORKER_SPAWN`: the worker couldn't be started.
  * - `ERR_BACKEND_UNAVAILABLE`: thrown by `new Pool()` (and `defaultPool()`) if there's no native
@@ -285,7 +293,6 @@ export interface ToBufferOptions extends MetadataOptions {
 export type ErrorCode =
   | Exclude<`${generated.ErrorCode}`, 'ERR_INVALID_OPTIONS'>
   | 'ERR_TIMEOUT'
-  | 'ERR_OUT_OF_MEMORY'
   | 'ERR_WORKER_CRASHED'
   | 'ERR_WORKER_SPAWN'
   | 'ERR_BACKEND_UNAVAILABLE'
@@ -375,7 +382,8 @@ function toUint8Array(input: Input): Uint8Array {
 
 /** Same as `DEFAULT_OUTPUT_BYTES` in `crates/core/src/limits.rs`. */
 const DEFAULT_LIMIT_OUTPUT_BYTES = 128 * 1024 * 1024
-const DEFAULT_LIMIT_PROCESS_MEMORY = 768 * 1024 * 1024
+/** Same as `DEFAULT_MEMORY` in `crates/core/src/limits.rs`. */
+const DEFAULT_LIMIT_MEMORY_BYTES = 512 * 1024 * 1024
 /** Next.js's default `experimental.imgOptTimeoutInSeconds`. */
 const DEFAULT_TIMEOUT_MS = 7_000
 const BACKENDS: readonly BackendName[] = ['native', 'wasm']
@@ -398,9 +406,8 @@ function createBackend(options: PoolOptions): Backend {
   const idleTimeoutMs =
     optional(options.idleTimeoutMs, (v) => checkMs('idleTimeoutMs', v)) ?? 10_000
   const memoryLimit =
-    optional(options.limitProcessMemoryBytes, (v) =>
-      checkInteger('limitProcessMemoryBytes', v, 0),
-    ) ?? DEFAULT_LIMIT_PROCESS_MEMORY
+    optional(options.limitMemoryBytes, (v) => checkInteger('limitMemoryBytes', v, 0)) ??
+    DEFAULT_LIMIT_MEMORY_BYTES
   const forkServer: unknown = options.forkServer ?? true
   if (typeof forkServer !== 'boolean') {
     throw invalid('forkServer', 'boolean', forkServer)
@@ -665,12 +672,12 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   }
 
   /**
-   * Rejects input images where `width * height` exceeds this, with `ERR_LIMIT_EXCEEDED`. 0 means no
-   * limit (not recommended). Default: `268402689` (`0x3FFF * 0x3FFF`), like sharp.
+   * Rejects input images where `width * height` exceeds this, with
+   * `ERR_LIMIT_EXCEEDED_INPUT_PIXELS`. 0 means no limit (not recommended). Default: `268402689` (`0x3FFF * 0x3FFF`), like sharp.
    *
    * For SVGs, this applies to the natural size and the rendered size, but **not** to raster images
-   * embedded in the SVG (`<image href="data:...">`). Those are only bounded by
-   * `limitAllocatorMemoryBytes()`, the pool's `limitProcessMemoryBytes`, and `timeoutMs()`.
+   * embedded in the SVG (`<image href="data:...">`). Those are only bounded by the pool's
+   * `limitMemoryBytes` and `timeoutMs()`.
    */
   limitInputPixels(pixels: number): this {
     this.#limits.limitInputPixels = pixels
@@ -678,21 +685,8 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   }
 
   /**
-   * The maximum memory in bytes that processing may allocate, including the input. The worker's
-   * allocator enforces this, by exiting the worker, including for the C encoders `libwebp` and
-   * `mozjpeg`, but not `libavif`, which is loaded at runtime; see the pool's
-   * `limitProcessMemoryBytes` for that. Decoding, resizing, and AVIF encoding also estimate their
-   * memory before they run, for a clearer error. Either way, exceeding it fails with
-   * `ERR_LIMIT_EXCEEDED`. 0 means no limit (not recommended). Default: 512 MiB.
-   */
-  limitAllocatorMemoryBytes(bytes: number): this {
-    this.#limits.limitAllocatorMemoryBytes = bytes
-    return this
-  }
-
-  /**
    * The maximum size in bytes of the encoded image. Larger output is rejected with
-   * `ERR_LIMIT_EXCEEDED`. The pool also enforces it when it reads the worker's response, so a
+   * `ERR_LIMIT_EXCEEDED_OUTPUT_BYTES`. The pool also enforces it when it reads the worker's response, so a
    * misbehaving worker can't make it buffer more. 0 means no limit (not recommended).
    * Default: 128 MiB.
    */
@@ -851,8 +845,8 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
 
   /**
    * Reads the image header without decoding pixels. Only the limits apply (`limitInputPixels()`,
-   * `limitAllocatorMemoryBytes()`, `allowInputFormats()`, `animated()`, `timeoutMs()`, and
-   * `decodeTimeoutMs()`), and other operations are ignored.
+   * `allowInputFormats()`, `animated()`, `timeoutMs()`, `decodeTimeoutMs()`, and the pool's
+   * `limitMemoryBytes`), and other operations are ignored.
    */
   async metadata(options: MetadataOptions = {}): Promise<Metadata> {
     const { signal } = copyOptions(options)

@@ -8,5 +8,9 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# See nsio-core's.
+force-count-allocations = ["nsio-core/force-count-allocations"]
+
 [dependencies]
 nsio-core = { path = "../core" }

@@ -30,6 +30,7 @@ export type WasmWorkerMessage =
 
 interface Exports {
   _initialize?(): void
+  nsio_set_memory_limit(bytes: bigint): void
   nsio_alloc(len: number): number
   nsio_handle(ptr: number, len: number): number
   nsio_free_response(): void
@@ -138,6 +139,8 @@ const wasm = instance.exports as unknown as Exports
 // The module is a WASI reactor, so this runs its constructors. Rust before 1.100 doesn't link
 // wasi-libc's reactor startup code, and has the linker call constructors from each export instead.
 wasm._initialize?.()
+// For the module's own checks before allocating. The memory's maximum is the actual limit.
+wasm.nsio_set_memory_limit(BigInt(maximumPages * 65536))
 
 function handle({ request, maxResponseBytes }: WasmRequest): Uint8Array {
   const ptr = wasm.nsio_alloc(request.length)

@@ -93,7 +93,6 @@ describe('argument validation', () => {
     // 0 is the only way to remove a limit.
     ['limitInputPixels(false)', (p) => p.limitInputPixels(false as never)],
     ['limitInputPixels(true)', (p) => p.limitInputPixels(true as never)],
-    ['limitAllocatorMemoryBytes(-1)', (p) => p.limitAllocatorMemoryBytes(-1)],
     ['limitOutputBytes(-1)', (p) => p.limitOutputBytes(-1)],
     [
       'allowInputFormats([])',

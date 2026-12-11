@@ -30,7 +30,8 @@ use crate::limits::Limits;
 use crate::pipeline;
 use crate::request::{self, Request};
 
-/// Worker exit codes, besides 0 (stdin closed).
+/// Worker exit codes, besides 0 (stdin closed). `EXIT_OUT_OF_MEMORY` and `EXIT_MEMORY_LIMIT` are
+/// also defined in `crates/core/src/alloc.c`.
 #[typeshare]
 pub const EXIT_OUT_OF_MEMORY: i32 = 86;
 #[typeshare]

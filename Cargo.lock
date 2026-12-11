@@ -544,6 +544,7 @@ dependencies = [
  "avif-decode",
  "avif-parse",
  "bytemuck",
+ "cc",
  "fast_image_resize",
  "gif",
  "image",

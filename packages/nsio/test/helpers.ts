@@ -36,6 +36,17 @@ export function pattern(width: number, height: number, channels: 3 | 4 = 3): Raw
   return { data, width, height, channels }
 }
 
+/** Deterministic RGB noise, which compresses badly. */
+export function noise(width: number, height: number): RawImage {
+  const data = Buffer.alloc(width * height * 3)
+  let state = 1
+  for (let i = 0; i < data.length; i++) {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0
+    data[i] = state >>> 24
+  }
+  return { data, width, height, channels: 3 }
+}
+
 export function fromRaw(raw: RawImage) {
   return sharp(raw.data, {
     raw: { width: raw.width, height: raw.height, channels: raw.channels as 3 | 4 },

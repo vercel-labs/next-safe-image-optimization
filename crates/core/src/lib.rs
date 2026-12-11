@@ -15,7 +15,9 @@ mod pipeline;
 pub mod protocol;
 mod request;
 
-pub use crate::alloc::{ExitOnOom, exit_immediately, set_memory_limit};
+pub use crate::alloc::{
+    ExitOnOom, allocated_bytes, c_allocations_are_counted, exit_immediately, set_memory_limit,
+};
 /// Loads libavif for AVIF output. The worker calls this at startup, before its sandbox is on.
 /// Otherwise, it's loaded from the default location on first use.
 pub use nsio_avif_encode::{Source as AvifSource, init as init_avif};

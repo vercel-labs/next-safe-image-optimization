@@ -177,7 +177,7 @@ Default: `268_402_689` (`0x3FFF * 0x3FFF`). `0` disables this limit (not recomme
 
 Applies a best-effort limit to the total memory (in bytes) a worker's memory allocator may use while processing a single image. Multiple images processed in parallel can exceed this limit.
 
-Enforcement happens using a global Rust allocator shim. C/C++ dependencies (`libwebp`, `mozjpeg`, and `libavif`) do not use this allocator shim, so estimated values are used instead.
+Enforcement happens using a global Rust allocator shim. C dependencies (`libwebp` and `mozjpeg`) are compiled to allocate through the same shim. `libavif` is loaded at runtime, so it doesn't use this allocator shim, and an estimated value is used instead.
 
 On Linux or when using WASM, the pool's [`limitProcessMemoryBytes`](#worker-pools) option provides much stronger security guarantees.
 

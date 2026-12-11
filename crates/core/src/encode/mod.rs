@@ -59,54 +59,27 @@ pub struct Encoded {
     pub channels: u8,
 }
 
-/// Roughly how many bytes the C encoders (libwebp, mozjpeg, and libavif with libaom) allocate, on top
-/// of the image itself and their output. They allocate with `malloc`, so the worker's allocator
-/// doesn't count it, and `limitProcessMemoryBytes` isn't enforced everywhere. The other encoders
-/// are Rust, so the allocator limits them. Measured with peak RSS on noisy images (16 MP for libwebp
-/// and mozjpeg, rounded up).
-fn c_encoder_bytes(img: &DynamicImage, spec: &OutputSpec) -> u64 {
+/// Roughly how many bytes libavif (with libaom) allocates, on top of the image itself and its
+/// output. It's loaded at runtime, so its `malloc` calls aren't redirected to the worker's
+/// allocator like libwebp's and mozjpeg's (see `alloc.c`), and `limitProcessMemoryBytes` isn't
+/// enforced everywhere. Measured with peak RSS on noisy images.
+///
+/// libavif's YUV planes, its copy of the output, and libaom's frame buffers, which have borders: a
+/// 65536x1 image needs about as much as 65536x64, and a 64x64 one 5 MiB. Alpha (a second,
+/// monochrome AV1 image) adds little, and so does effort. libaom needs fewer bytes per pixel as
+/// images grow, so this is up to 15% low around 4 MP, and 15% (4:4:4) to 35% high at 16 MP.
+fn libavif_bytes(img: &DynamicImage, spec: &AvifSpec) -> u64 {
     let (width, height) = (u64::from(img.width()), u64::from(img.height()));
     let gray = matches!(img.color(), image::ColorType::L8 | image::ColorType::La8);
-    let bytes_per_pixel = match spec {
-        // Its ARGB copy, plus YUV planes for lossy. Lossless needs hash chains and backward
-        // references. Lossy alpha is compressed losslessly, with more memory at higher efforts.
-        OutputSpec::Webp(spec) if spec.lossless || spec.near_lossless => 42,
-        OutputSpec::Webp(spec) if img.color().has_alpha() => {
-            if spec.effort <= 4 {
-                32
-            } else {
-                44
-            }
-        }
-        OutputSpec::Webp(_) => 10,
-        // Trellis quantization keeps the whole image's DCT coefficients. Scan optimization also
-        // buffers each candidate scan, which grows with quality.
-        OutputSpec::Jpeg(spec) if spec.mozjpeg => {
-            if gray {
-                12
-            } else {
-                16
-            }
-        }
-        // libavif's YUV planes, its copy of the output, and libaom's frame buffers, which have
-        // borders: a 65536x1 image needs about as much as 65536x64, and a 64x64 one 5 MiB. Alpha
-        // (a second, monochrome AV1 image) adds little, and so does effort. libaom needs fewer
-        // bytes per pixel as images grow, so this is up to 15% low around 4 MP, and 15% (4:4:4) to
-        // 35% high at 16 MP.
-        OutputSpec::Avif(spec) => {
-            let bytes_per_pixel = if !gray && (spec.lossless || !spec.subsample) {
-                36
-            } else {
-                24
-            };
-            return (width + AVIF_BORDER)
-                .saturating_mul(height + AVIF_BORDER)
-                .saturating_mul(bytes_per_pixel)
-                .saturating_add(AVIF_FIXED_BYTES);
-        }
-        _ => 0,
+    let bytes_per_pixel = if !gray && (spec.lossless || !spec.subsample) {
+        36
+    } else {
+        24
     };
-    (width * height).saturating_mul(bytes_per_pixel)
+    (width + AVIF_BORDER)
+        .saturating_mul(height + AVIF_BORDER)
+        .saturating_mul(bytes_per_pixel)
+        .saturating_add(AVIF_FIXED_BYTES)
 }
 
 /// What fits the measurements, not libaom's actual borders, which depend on its version.
@@ -115,7 +88,9 @@ const AVIF_FIXED_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn encode(img: DynamicImage, spec: &OutputSpec, limits: &Limits) -> Result<Encoded> {
     let (width, height) = (img.width(), img.height());
-    limits.check_alloc(c_encoder_bytes(&img, spec))?;
+    if let OutputSpec::Avif(spec) = spec {
+        limits.check_alloc(libavif_bytes(&img, spec))?;
+    }
     let (data, channels) = match spec {
         OutputSpec::Jpeg(spec) => jpeg::encode(img, spec)?,
         OutputSpec::Png(spec) => png::encode(&img, spec)?,

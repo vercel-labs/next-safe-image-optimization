@@ -6,7 +6,7 @@ import { SafeImageOptimizationError, defaultPool } from '../dist/index.js'
 import { InputFormat } from '../dist/protocol.generated.js'
 import { InvalidResponseError, MAX_JSON_BYTES, decodeResponse } from '../dist/protocol.js'
 import { replaceAvifPrimary } from './avif.ts'
-import { assertRejectsWithCode, crc32, fromRaw, pattern, sharp } from './helpers.ts'
+import { assertRejectsWithCode, crc32, fromRaw, noise, pattern, sharp } from './helpers.ts'
 
 const pool = defaultPool()
 
@@ -165,7 +165,7 @@ describe('limits', () => {
 
   test('encoder memory counts against the memory limit', async () => {
     const input = await fromRaw(pattern(256, 256)).png().toBuffer()
-    // Lossless WebP and mozjpeg need much more memory than PNG and jpeg-encoder for the same image.
+    // Lossless WebP (C) needs much more memory than PNG and jpeg-encoder for the same image.
     await pool
       .prepare(input)
       .limitAllocatorMemoryBytes(1024 * 1024)
@@ -184,13 +184,16 @@ describe('limits', () => {
         .toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
-    // mozjpeg needs ~16 bytes per pixel, exactly 1 MiB here.
+    // On noise, mozjpeg (C) needs about 1.07 MB. Without counting its allocations, it would fit in
+    // about 0.62 MB.
+    const noisy = await fromRaw(noise(256, 256)).png().toBuffer()
+    await pool
+      .prepare(noisy)
+      .limitAllocatorMemoryBytes(1_500_000)
+      .jpeg({ mozjpeg: true })
+      .toBuffer()
     await assertRejectsWithCode(
-      pool
-        .prepare(input)
-        .limitAllocatorMemoryBytes(1000 * 1000)
-        .jpeg({ mozjpeg: true })
-        .toBuffer(),
+      pool.prepare(noisy).limitAllocatorMemoryBytes(800_000).jpeg({ mozjpeg: true }).toBuffer(),
       'ERR_LIMIT_EXCEEDED',
     )
   })

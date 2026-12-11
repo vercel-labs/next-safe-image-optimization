@@ -49,3 +49,8 @@ libwebp-sys = { version = "0.14.4", default-features = false }
 # AVIF with the system's libavif (and libaom), loaded at runtime. AVIF output is unsupported where
 # it isn't installed (and on wasm).
 nsio-avif-encode = { path = "../avif-encode" }
+
+[build-dependencies]
+# Compiles `src/alloc.c` as a static whole-archive library so `nsio_c_malloc` and friends are
+# always available to `libwebp-sys` and `mozjpeg-sys`.
+cc = { version = "1.8.0", default-features = false }

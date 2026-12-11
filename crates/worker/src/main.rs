@@ -1,5 +1,5 @@
 //! The worker process. The JS wrapper (`packages/nsio/native.ts`) spawns it with the arguments
-//! `<version> <parent pid> <memory limit in bytes, or 0> [flags]`, an empty environment, and pipes
+//! `<version> <parent pid> <memory limit in bytes (the pool's limitMemoryBytes), or 0> [flags]`, an empty environment, and pipes
 //! for stdin and stdout. On unix, it instead spawns it once as a fork server (`--fork-server`), which
 //! forks workers with the same setup, except that stdin and stdout are a Unix socket (see
 //! `fork_server.rs`). The only environment variable it may get is
@@ -75,13 +75,14 @@ fn main() {
         }
     }
 
-    // Forked workers inherit the limit.
+    // On Linux, `RLIMIT_DATA` enforces the limit (for the C libraries and libavif too), and
+    // elsewhere (or with the `force-count-allocations` feature, too), `ExitOnOom` does. Forked
+    // workers inherit both.
+    nsio_core::set_memory_limit(memory_limit);
     #[cfg(target_os = "linux")]
     if memory_limit > 0 && linux_sandbox::limit_process_memory(memory_limit).is_err() {
         exit_immediately(EXIT_SANDBOX_FAILED);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = memory_limit;
 
     #[cfg(target_os = "linux")]
     linux_sandbox::exit_with_parent(parent);
@@ -104,11 +105,8 @@ fn main() {
             .is_some_and(|value| value == "1"),
     );
 
-    // A build without `.cargo/config.toml`'s `CFLAGS` (cargo only reads it when run from inside the
-    // repo) doesn't redirect libwebp's and mozjpeg's allocations, so `limitAllocatorMemoryBytes`
-    // wouldn't cover them. Checked before forking (once per fork server), and while this is the
-    // only thread.
-    if !nsio_core::c_allocations_are_counted() {
+    // Before forking, so once per fork server.
+    if !nsio_core::c_allocations_are_shimmed() {
         exit_immediately(EXIT_SANDBOX_FAILED);
     }
 

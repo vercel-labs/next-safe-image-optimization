@@ -19,14 +19,14 @@ On any other platform or architecture where Node.js runs, the pool automatically
 
 ## OS-specific safety features
 
-Per-image limits (`limitInputPixels`, `limitAllocatorMemoryBytes`, `limitOutputBytes`, and `timeoutMs`) and worker process isolation work on every platform. Some additional OS-level features vary by platform:
+All limits (`limitInputPixels`, `limitOutputBytes`, `timeoutMs`, `decodeTimeoutMs`, and the pool's `limitMemoryBytes`) work on every platform, but isolation, memory enforcement, and worker startup vary by platform:
 
-| Platform                          | System call sandbox (`seccomp`) | Hard worker memory limit (`limitProcessMemoryBytes`) | Fast worker startup (`forkServer`) |
-| --------------------------------- | ------------------------------- | ---------------------------------------------------- | ---------------------------------- |
-| Linux (`x64`, `arm64`, `riscv64`) | Yes                             | Yes (`RLIMIT_DATA`)                                  | Yes                                |
-| macOS (`arm64`, `x64`)            | No                              | No                                                   | Yes                                |
-| Windows (`x64`, `arm64`)          | No                              | No                                                   | No (spawns each worker)            |
-| WebAssembly (all OSes)            | WebAssembly sandbox             | Yes (WebAssembly memory maximum)                     | N/A (worker threads)               |
+| Platform                          | System call sandbox  | Memory enforcement (`limitMemoryBytes`)    | Fast worker startup (`forkServer`) |
+| --------------------------------- | -------------------- | ------------------------------------------ | ---------------------------------- |
+| Linux (`x64`, `arm64`, `riscv64`) | Yes, using `seccomp` | OS (`RLIMIT_DATA`)                         | Yes                                |
+| macOS (`arm64`, `x64`)            | No                   | Worker allocator (estimated for `libavif`) | Yes                                |
+| Windows (`x64`, `arm64`)          | No                   | Worker allocator (estimated for `libavif`) | No (spawns each worker)            |
+| WebAssembly (all OSes)            | Yes, using WASM      | WebAssembly runtime (memory maximum)       | N/A (worker threads)               |
 
 See [Safety model](safety.md) for details on how these features work.
 

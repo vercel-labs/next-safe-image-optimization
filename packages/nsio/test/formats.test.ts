@@ -243,7 +243,7 @@ describe('svg', () => {
     await svg(input).limitInputPixels(400).resize({ width: 20 }).png().toBuffer()
     await assertRejectsWithCode(
       svg(input).limitInputPixels(400).resize({ width: 30 }).png().toBuffer(),
-      'ERR_LIMIT_EXCEEDED',
+      'ERR_LIMIT_EXCEEDED_INPUT_PIXELS',
     )
   })
 })

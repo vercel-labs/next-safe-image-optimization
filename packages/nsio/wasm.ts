@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
 
-import { EXIT_MEMORY_LIMIT, EXIT_OUT_OF_MEMORY, VERSION, failure } from './protocol.js'
+import { EXIT_OUT_OF_MEMORY, OUT_OF_MEMORY_MESSAGE, VERSION, failure } from './protocol.js'
 import type { WorkerError } from './protocol.js'
 import type { WasmRequest, WasmWorkerData, WasmWorkerMessage } from './wasm-worker.js'
 import { WorkerPool } from './worker-pool.js'
@@ -15,7 +15,10 @@ import type { Job, PoolWorker, WorkerEvents, WorkerPoolOptions } from './worker-
 
 export interface WasmOptions extends WorkerPoolOptions {
   wasmPath: string
-  /** The maximum size of each instance's memory, or 0 for no limit (the most wasm32 can address). */
+  /**
+   * The maximum size of each instance's memory (`limitMemoryBytes`), or 0 for no limit (the most
+   * wasm32 can address).
+   */
   memoryLimit: number
 }
 
@@ -108,15 +111,9 @@ class WasmWorker implements PoolWorker {
       } else if (message.type === 'response') {
         events.response(message.response)
       } else if (message.type === 'exit' && message.code === EXIT_OUT_OF_MEMORY) {
-        events.failed(failure('ERR_OUT_OF_MEMORY', 'out of memory'))
-      } else if (message.type === 'exit' && message.code === EXIT_MEMORY_LIMIT) {
-        events.failed(
-          failure(
-            'ERR_LIMIT_EXCEEDED',
-            'Limit exceeded: processing allocated more than limitAllocatorMemoryBytes',
-          ),
-        )
+        events.failed(failure('ERR_LIMIT_EXCEEDED_MEMORY', OUT_OF_MEMORY_MESSAGE))
       } else {
+        // Other exit codes (e.g. EXIT_SANDBOX_FAILED) aren't expected in normal builds.
         const reason = message.type === 'exit' ? `exit code ${message.code}` : message.reason
         events.failed(failure('ERR_WORKER_CRASHED', `the wasm worker crashed (${reason})`))
       }

@@ -9,6 +9,22 @@ import type { ErrorCode } from '../dist/index.js'
 /** sharp's ES module uses import attributes (`with`), which need Node.js 20.10, so this loads its CommonJS one. */
 export const sharp: typeof Sharp = createRequire(import.meta.url)('sharp')
 
+/**
+ * Whether workers enforce `limitMemoryBytes`. Everywhere except under QEMU's user mode emulation
+ * (CI's riscv64 tests), which ignores `RLIMIT_DATA` (it would also limit QEMU's own allocations).
+ */
+export const enforcesMemoryLimit = process.env.NSIO_TEST_QEMU !== '1'
+
+/** Fails with `ERR_LIMIT_EXCEEDED_MEMORY`, because the worker ran out of memory (not an up-front check). */
+export async function assertOutOfMemory(promise: Promise<unknown>) {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof SafeImageOptimizationError, String(error))
+    assert.equal(error.code, 'ERR_LIMIT_EXCEEDED_MEMORY', error.message)
+    assert.match(error.message, /ran out of memory/)
+    return true
+  })
+}
+
 export interface RawImage {
   data: Buffer
   width: number
@@ -34,17 +50,6 @@ export function pattern(width: number, height: number, channels: 3 | 4 = 3): Raw
     }
   }
   return { data, width, height, channels }
-}
-
-/** Deterministic RGB noise, which compresses badly. */
-export function noise(width: number, height: number): RawImage {
-  const data = Buffer.alloc(width * height * 3)
-  let state = 1
-  for (let i = 0; i < data.length; i++) {
-    state = (Math.imul(state, 1103515245) + 12345) >>> 0
-    data[i] = state >>> 24
-  }
-  return { data, width, height, channels: 3 }
 }
 
 export function fromRaw(raw: RawImage) {

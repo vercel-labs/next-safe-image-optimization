@@ -12,7 +12,6 @@ import type { LimitOptions, TransformOptions } from './protocol.generated.js'
 
 export type { LimitOptions, ResizeOptions, TransformOptions } from './protocol.generated.js'
 export {
-  EXIT_MEMORY_LIMIT,
   EXIT_OUT_OF_MEMORY,
   EXIT_SANDBOX_FAILED,
   EXIT_VERSION_MISMATCH,
@@ -87,6 +86,14 @@ export interface Backend {
  * versions.
  */
 export const VERSION = (require('../package.json') as { version: string }).version
+
+/**
+ * For a worker that exited with `EXIT_OUT_OF_MEMORY`: an allocation failed, or exceeded the limit
+ * (which only the allocator checks on macOS and Windows). Usually the pool's `limitMemoryBytes`,
+ * but the system could also have run out.
+ */
+export const OUT_OF_MEMORY_MESSAGE =
+  "Limit exceeded: the worker ran out of memory (the pool's limitMemoryBytes, or the system's)"
 
 export function failure(code: string, message: string): WorkerError {
   return { code, message }

@@ -59,44 +59,14 @@ pub struct Encoded {
     pub channels: u8,
 }
 
-/// Roughly how many bytes libavif (with libaom) allocates, on top of the image itself and its
-/// output. It's loaded at runtime, so its `malloc` calls aren't redirected to the worker's
-/// allocator like libwebp's and mozjpeg's (see `alloc.c`), and `limitProcessMemoryBytes` isn't
-/// enforced everywhere. Measured with peak RSS on noisy images.
-///
-/// libavif's YUV planes, its copy of the output, and libaom's frame buffers, which have borders: a
-/// 65536x1 image needs about as much as 65536x64, and a 64x64 one 5 MiB. Alpha (a second,
-/// monochrome AV1 image) adds little, and so does effort. libaom needs fewer bytes per pixel as
-/// images grow, so this is up to 15% low around 4 MP, and 15% (4:4:4) to 35% high at 16 MP.
-fn libavif_bytes(img: &DynamicImage, spec: &AvifSpec) -> u64 {
-    let (width, height) = (u64::from(img.width()), u64::from(img.height()));
-    let gray = matches!(img.color(), image::ColorType::L8 | image::ColorType::La8);
-    let bytes_per_pixel = if !gray && (spec.lossless || !spec.subsample) {
-        36
-    } else {
-        24
-    };
-    (width + AVIF_BORDER)
-        .saturating_mul(height + AVIF_BORDER)
-        .saturating_mul(bytes_per_pixel)
-        .saturating_add(AVIF_FIXED_BYTES)
-}
-
-/// What fits the measurements, not libaom's actual borders, which depend on its version.
-const AVIF_BORDER: u64 = 128;
-const AVIF_FIXED_BYTES: u64 = 8 * 1024 * 1024;
-
 pub fn encode(img: DynamicImage, spec: &OutputSpec, limits: &Limits) -> Result<Encoded> {
     let (width, height) = (img.width(), img.height());
-    if let OutputSpec::Avif(spec) = spec {
-        limits.check_alloc(libavif_bytes(&img, spec))?;
-    }
     let (data, channels) = match spec {
         OutputSpec::Jpeg(spec) => jpeg::encode(img, spec)?,
         OutputSpec::Png(spec) => png::encode(&img, spec)?,
         OutputSpec::Webp(spec) => webp::encode(img, spec)?,
         OutputSpec::Gif(spec) => gif::encode(img, spec)?,
-        OutputSpec::Avif(spec) => avif::encode(img, spec)?,
+        OutputSpec::Avif(spec) => avif::encode(img, spec, limits)?,
     };
     Ok(Encoded {
         data,
@@ -133,7 +103,7 @@ fn flatten(img: DynamicImage) -> DynamicImage {
 
 fn check_dimensions(img: &DynamicImage, max: u32, format: &str) -> Result<()> {
     if img.width() > max || img.height() > max {
-        return Err(Error::LimitExceeded(format!(
+        return Err(Error::Encode(format!(
             "{format} images can be at most {max}x{max}, got {}x{}",
             img.width(),
             img.height()

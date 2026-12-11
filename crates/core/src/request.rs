@@ -109,7 +109,6 @@ struct AvifOptions {
 pub struct LimitOptions {
     /// 0 removes each of these limits.
     limit_input_pixels: Option<f64>,
-    limit_allocator_memory_bytes: Option<f64>,
     limit_output_bytes: Option<f64>,
     allowed_input_formats: Option<Vec<InputFormat>>,
     animated: Option<Animated>,
@@ -181,9 +180,6 @@ pub fn parse_limits(options: Option<LimitOptions>) -> Result<Limits> {
     if let Some(options) = options {
         if let Some(pixels) = options.limit_input_pixels {
             limits.input_pixels = limit("limitInputPixels", pixels)?;
-        }
-        if let Some(memory) = options.limit_allocator_memory_bytes {
-            limits.memory = limit("limitAllocatorMemoryBytes", memory)?;
         }
         if let Some(bytes) = options.limit_output_bytes {
             limits.output_bytes = limit("limitOutputBytes", bytes)?;
@@ -325,7 +321,7 @@ mod tests {
     #[test]
     fn parses_transform() {
         let request = parse(
-            br#"{"transform":{"limits":{"limitAllocatorMemoryBytes":1000},"rotate":90,"resize":{"width":10},
+            br#"{"transform":{"limits":{"limitInputPixels":1000},"rotate":90,"resize":{"width":10},
                 "format":"webp","webp":{"quality":50}}}"#,
         )
         .unwrap();
@@ -333,7 +329,7 @@ mod tests {
             panic!("expected a transform request");
         };
         let pipeline = parse_pipeline(options).unwrap();
-        assert_eq!(pipeline.limits.memory, 1000);
+        assert_eq!(pipeline.limits.input_pixels, 1000);
         assert_eq!(pipeline.rotate, 90);
         assert_eq!(pipeline.resize.unwrap().width, Some(10));
         assert!(matches!(pipeline.output, OutputSpec::Webp(spec) if spec.quality == 50.0));
@@ -398,8 +394,8 @@ mod tests {
                 "unknown field `failOn`",
             ),
             (
-                r#"{"metadata":{"limitAllocatorMemoryBytes":-1}}"#,
-                "limitAllocatorMemoryBytes must be",
+                r#"{"metadata":{"limitInputPixels":-1}}"#,
+                "limitInputPixels must be",
             ),
             (
                 r#"{"metadata":{"limitOutputBytes":-1}}"#,

@@ -165,23 +165,13 @@ Support for animated inputs (APNG, animated WebP, animated GIF, and AVIF sequenc
 
 ### `.limitInputPixels(pixels)`
 
-Rejects input images where `width * height` exceeds `pixels` with `ERR_LIMIT_EXCEEDED` before decoding.
+Rejects input images where `width * height` exceeds `pixels` before decoding.
 
 For SVGs (disabled by default), this applies to both the natural and rendered dimensions, but **not** to embedded raster images (`<image href="data:...">`).
 
-This limit acts as a sanity check, but it should be used in combination with [`.limitAllocatorMemoryBytes()`](#limitallocatormemorybytesbytes), the pool's [`limitProcessMemoryBytes`](#worker-pools) option, and [`.timeoutMs()`](#timeoutmsms), which provide much stronger guarantees against untrusted input.
+This limit acts as a sanity check, but it should be used in combination with the pool's [`limitMemoryBytes`](#worker-pools) option and [`.timeoutMs()`](#timeoutmsms), which provide much stronger guarantees against untrusted input.
 
 Default: `268_402_689` (`0x3FFF * 0x3FFF`). `0` disables this limit (not recommended).
-
-### `.limitAllocatorMemoryBytes(bytes)`
-
-Applies a best-effort limit to the total memory (in bytes) a worker's memory allocator may use while processing a single image. Multiple images processed in parallel can exceed this limit.
-
-Enforcement happens using a global Rust allocator shim. C dependencies (`libwebp` and `mozjpeg`) are compiled to allocate through the same shim. `libavif` is loaded at runtime, so it doesn't use this allocator shim, and an estimated value is used instead.
-
-On Linux or when using WASM, the pool's [`limitProcessMemoryBytes`](#worker-pools) option provides much stronger security guarantees.
-
-Default: `512 * 1024 * 1024` (512 MiB). `0` disables this limit (not recommended).
 
 ### `.limitOutputBytes(bytes)`
 
@@ -271,22 +261,27 @@ const pool = new Pool({
    */
   disableLibAvif: false,
   /**
-   * The maximum memory usage of each worker in bytes, enforced by the OS or platform. This option
-   * is only supported on Linux or when using WASM.
+   * The maximum memory each worker may use, in bytes, including the input image. A worker that
+   * exceeds it is stopped, and its image fails with `ERR_LIMIT_EXCEEDED_MEMORY`.
    *
-   * This is a backstop for `limitAllocatorMemoryBytes()`, and should be set to a larger value. It
-   * covers non-Rust image codecs (`libwebp`, `mozjpeg`, and `libavif`).
+   * - On Linux, this is enforced by the OS using [`RLIMIT_DATA`], covering all of the worker's
+   *   memory, including the C encoders (`libwebp`, `mozjpeg`, and `libavif`).
+   * - On WASM, this is the maximum size of each instance's [`WebAssembly.Memory`] (at least
+   *   32 MiB).
+   * - On macOS and Windows, the worker's allocator tracks live allocations, including the C
+   *   encoders `libwebp` and `mozjpeg`. Because `libavif` is loaded at runtime, its allocations
+   *   aren't tracked; instead, AVIF encoding checks an estimate of its working memory against
+   *   this limit.
+   *
+   * Before allocating, decoders and resizing also reject output buffers that exceed this limit on
+   * their own, producing a more specific error message.
    *
    * 0 means no limit (not recommended).
-   *
-   * - On Linux, this is enforced using [`RLIMIT_DATA`].
-   * - On WASM, this is enforced by configuring the maximum number of pages when constructing
-   *   [`WebAssembly.Memory`].
    *
    * [`RLIMIT_DATA`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-struct-rlimit64
    * [`WebAssembly.Memory`]: https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/Memory
    */
-  limitProcessMemoryBytes: 768 * 1024 * 1024, // 768 MiB
+  limitMemoryBytes: 512 * 1024 * 1024, // 512 MiB
 })
 
 const output = await pool.prepare(input).timeoutMs(10_000).webp().toBuffer()
@@ -358,11 +353,12 @@ There are a couple of cases where `SafeImageOptimizationError` is not used:
 - **`ERR_UNSUPPORTED_INPUT_FORMAT`**: The input format is not in `.allowInputFormats()`, or the image uses format features that are unsupported (e.g. YCbCr or a tiled/grid AVIF).
 - **`ERR_UNSUPPORTED_OUTPUT_FORMAT`**: The output format isn't supported: AVIF when libavif couldn't be loaded (see [`pool.outputFormats()`](#pooloutputformats)).
 - **`ERR_ANIMATED`**: The input image is animated and `.animated('reject')` was set.
-- **`ERR_LIMIT_EXCEEDED`**: Processing exceeded `.limitInputPixels()`, `.limitAllocatorMemoryBytes()`, `.limitOutputBytes()`, or a format's maximum output dimensions.
+- **`ERR_LIMIT_EXCEEDED_INPUT_PIXELS`**: The input image exceeded `.limitInputPixels()` (or a decoder's own maximum dimensions). In some cases, you may see `ERR_LIMIT_EXCEEDED_MEMORY` instead (for example, when resizing an SVG to very large dimensions).
+- **`ERR_LIMIT_EXCEEDED_OUTPUT_BYTES`**: The encoded image exceeded `.limitOutputBytes()`.
+- **`ERR_LIMIT_EXCEEDED_MEMORY`**: Processing exceeded the pool's `limitMemoryBytes`, or the worker ran out of memory. In some cases, you may see `ERR_WORKER_CRASHED` (if the worker is terminated by the OS OOM killer) or `ERR_ENCODE_FAILED` (notably when encoding AVIF) instead.
 - **`ERR_DECODE_FAILED`**: The input image is malformed or could not be decoded.
-- **`ERR_ENCODE_FAILED`**: The output image could not be encoded.
+- **`ERR_ENCODE_FAILED`**: The output image could not be encoded, for example because it's larger than the output format's maximum dimensions.
 - **`ERR_TIMEOUT`**: Processing exceeded `.timeoutMs()`, or decoding exceeded `.decodeTimeoutMs()`.
-- **`ERR_OUT_OF_MEMORY`**: The worker ran out of memory, either because it exceeded the pool's `limitProcessMemoryBytes` or because the system ran out of memory. If the operating system's OOM killer terminates the worker process, you may see an `ERR_WORKER_CRASHED` instead.
 - **`ERR_WORKER_CRASHED`**: The worker crashed unexpectedly or sent a malformed response.
 - **`ERR_WORKER_SPAWN`**: A worker process or WebAssembly worker thread could not be started (for example, a missing binary, version mismatch, or Linux `seccomp` sandbox failure).
 - **`ERR_BACKEND_UNAVAILABLE`**: Thrown by `new Pool()` (and `defaultPool()`) when there is no native worker binary for the current platform and `@next/safe-image-optimization-wasm32` is not installed (or its version doesn't match).

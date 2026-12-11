@@ -50,7 +50,10 @@ export interface CapabilitiesResponse {
 export enum ErrorCode {
 	UnsupportedInputFormat = "ERR_UNSUPPORTED_INPUT_FORMAT",
 	UnsupportedOutputFormat = "ERR_UNSUPPORTED_OUTPUT_FORMAT",
-	LimitExceeded = "ERR_LIMIT_EXCEEDED",
+	LimitExceededInputPixels = "ERR_LIMIT_EXCEEDED_INPUT_PIXELS",
+	LimitExceededOutputBytes = "ERR_LIMIT_EXCEEDED_OUTPUT_BYTES",
+	/** Also for a worker that exited with `EXIT_OUT_OF_MEMORY` (set by the JS wrapper). */
+	LimitExceededMemory = "ERR_LIMIT_EXCEEDED_MEMORY",
 	DecodeFailed = "ERR_DECODE_FAILED",
 	EncodeFailed = "ERR_ENCODE_FAILED",
 	Internal = "ERR_INTERNAL",
@@ -102,7 +105,6 @@ export enum Animated {
 export interface LimitOptions {
 	/** 0 removes each of these limits. */
 	limitInputPixels?: number;
-	limitAllocatorMemoryBytes?: number;
 	limitOutputBytes?: number;
 	allowedInputFormats?: `${InputFormat}`[];
 	animated?: `${Animated}`;
@@ -191,4 +193,3 @@ export const EXIT_OUT_OF_MEMORY: number = 86;
 export const EXIT_VERSION_MISMATCH: number = 87;
 export const EXIT_SANDBOX_FAILED: number = 88;
 export const EXIT_INVALID_FRAME: number = 89;
-export const EXIT_MEMORY_LIMIT: number = 90;

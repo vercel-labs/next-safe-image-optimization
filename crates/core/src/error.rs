@@ -12,7 +12,14 @@ pub enum Error {
     UnsupportedOutputFormat(String),
     /// An animated image, with `animated('reject')`.
     Animated(String),
-    LimitExceeded(String),
+    /// `limitInputPixels()`, before decoding (or for an SVG's rendered size).
+    InputPixelsExceeded(String),
+    /// `limitOutputBytes()`.
+    OutputBytesExceeded(String),
+    /// The worker's memory limit (`limitMemoryBytes`), checked before allocating. Exceeding it
+    /// while allocating exits the worker instead (`EXIT_OUT_OF_MEMORY`), which the JS wrapper
+    /// reports with the same code.
+    MemoryExceeded(String),
     Decode(String),
     Encode(String),
     /// Options the caller passed (see `request.rs`). The JS wrapper throws these as `TypeError`s.
@@ -31,8 +38,13 @@ pub enum ErrorCode {
     UnsupportedInputFormat,
     #[serde(rename = "ERR_UNSUPPORTED_OUTPUT_FORMAT")]
     UnsupportedOutputFormat,
-    #[serde(rename = "ERR_LIMIT_EXCEEDED")]
-    LimitExceeded,
+    #[serde(rename = "ERR_LIMIT_EXCEEDED_INPUT_PIXELS")]
+    LimitExceededInputPixels,
+    #[serde(rename = "ERR_LIMIT_EXCEEDED_OUTPUT_BYTES")]
+    LimitExceededOutputBytes,
+    /// Also for a worker that exited with `EXIT_OUT_OF_MEMORY` (set by the JS wrapper).
+    #[serde(rename = "ERR_LIMIT_EXCEEDED_MEMORY")]
+    LimitExceededMemory,
     #[serde(rename = "ERR_DECODE_FAILED")]
     DecodeFailed,
     #[serde(rename = "ERR_ENCODE_FAILED")]
@@ -53,7 +65,9 @@ impl Error {
             Error::UnsupportedInputFormat(_) => ErrorCode::UnsupportedInputFormat,
             Error::UnsupportedOutputFormat(_) => ErrorCode::UnsupportedOutputFormat,
             Error::Animated(_) => ErrorCode::Animated,
-            Error::LimitExceeded(_) => ErrorCode::LimitExceeded,
+            Error::InputPixelsExceeded(_) => ErrorCode::LimitExceededInputPixels,
+            Error::OutputBytesExceeded(_) => ErrorCode::LimitExceededOutputBytes,
+            Error::MemoryExceeded(_) => ErrorCode::LimitExceededMemory,
             Error::Decode(_) => ErrorCode::DecodeFailed,
             Error::Encode(_) => ErrorCode::EncodeFailed,
             Error::InvalidOptions(_) => ErrorCode::InvalidOptions,
@@ -68,7 +82,9 @@ impl fmt::Display for Error {
             Error::UnsupportedInputFormat(msg) => write!(f, "Unsupported input format: {msg}"),
             Error::UnsupportedOutputFormat(msg) => write!(f, "Unsupported output format: {msg}"),
             Error::Animated(msg) => write!(f, "Animated images are not allowed: {msg}"),
-            Error::LimitExceeded(msg) => write!(f, "Limit exceeded: {msg}"),
+            Error::InputPixelsExceeded(msg)
+            | Error::OutputBytesExceeded(msg)
+            | Error::MemoryExceeded(msg) => write!(f, "Limit exceeded: {msg}"),
             Error::Decode(msg) => write!(f, "Failed to decode image: {msg}"),
             Error::Encode(msg) => write!(f, "Failed to encode image: {msg}"),
             // Becomes a `TypeError`, like the wrapper's own, which have no prefix either.
@@ -83,8 +99,15 @@ impl std::error::Error for Error {}
 impl From<image::ImageError> for Error {
     fn from(err: image::ImageError) -> Self {
         use image::ImageError as E;
+        use image::error::LimitErrorKind;
         match err {
-            E::Limits(err) => Error::LimitExceeded(err.to_string()),
+            E::Limits(err) => match err.kind() {
+                LimitErrorKind::InsufficientMemory => Error::MemoryExceeded(err.to_string()),
+                // We don't set `image`'s dimension limits, but decoders can report their own.
+                LimitErrorKind::DimensionError => Error::InputPixelsExceeded(err.to_string()),
+                // We never ask for strict limits.
+                _ => Error::Internal(err.to_string()),
+            },
             E::Unsupported(err) => Error::UnsupportedInputFormat(err.to_string()),
             E::Encoding(err) => Error::Encode(err.to_string()),
             err @ (E::Decoding(_) | E::Parameter(_) | E::IoError(_)) => {

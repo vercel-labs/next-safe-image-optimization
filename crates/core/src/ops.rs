@@ -125,8 +125,7 @@ pub fn resize(
     if crop == (0, 0, width, height) && (out_width, out_height) == (width, height) {
         return Ok(img);
     }
-    // Bound the resampling workspace. The allocator also accounts for fast_image_resize's buffers.
-    limits.check_alloc(u64::from(crop_width) * u64::from(out_height) * 16)?;
+    // The memory limit bounds fast_image_resize's buffers (the worker exits if they exceed it).
     resample(img, crop, out_width, out_height, spec.kernel)
 }
 

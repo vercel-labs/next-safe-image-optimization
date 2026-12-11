@@ -203,9 +203,9 @@ fn raster_decoder<'a>(
         }
         InputFormat::Tiff => Box::new(TiffDecoder::new(reader)?),
         InputFormat::Avif => {
-            // Before parsing, which rejects sequences as unsupported.
+            // Before parsing, which rejects sequences without a still image as unsupported.
             reject_animated(&mut || Ok(avif::has_sequence_brand(input)))?;
-            Box::new(AvifDecoder::new(reader)?)
+            Box::new(AvifDecoder::new(input)?)
         }
         InputFormat::Svg => return Err(Error::Internal("SVG is not a raster format".into())),
     };

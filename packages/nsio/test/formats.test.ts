@@ -346,11 +346,44 @@ describe('animated input', () => {
     await assertSimilar(await pool.prepare(input).png().toBuffer(), input, 0)
   })
 
-  test("animated('reject') rejects animations", async () => {
-    // sharp can't write AVIF sequences either. The brand is checked before parsing anything else.
-    const avis = await fromRaw(pattern(32, 32)).avif().toBuffer()
+  /**
+   * sharp can't write AVIF sequences either, so this is a still image with the `avis` major brand.
+   * libavif's sequences have the same `ftyp`, and a still image of the first frame.
+   */
+  async function avis(): Promise<{ still: Buffer; avis: Buffer }> {
+    const still = await fromRaw(pattern(32, 32)).avif().toBuffer()
+    const avis = Buffer.from(still)
     avis.write('avis', 8, 'latin1')
-    for (const input of [await animated('gif'), await animated('webp'), await apng(), avis]) {
+    return { still, avis }
+  }
+
+  test('decodes the still image of an avif sequence', async () => {
+    const { still, avis: input } = await avis()
+    assert.equal((await pool.prepare(input).metadata()).format, 'avif')
+    assert.deepEqual(
+      await pool.prepare(input).png().toBuffer(),
+      await pool.prepare(still).png().toBuffer(),
+    )
+  })
+
+  test('rejects avif sequences without a still image', async () => {
+    const { avis: input } = await avis()
+    // Only the `ftyp` box, and an empty `mdat` (avif-parse never reads tracks).
+    const ftyp = input.subarray(0, input.readUInt32BE(0))
+    const mdat = Buffer.from('\0\0\0\x08mdat', 'latin1')
+    await assertRejectsWithCode(
+      pool
+        .prepare(Buffer.concat([ftyp, mdat]))
+        .png()
+        .toBuffer(),
+      'ERR_UNSUPPORTED_INPUT_FORMAT',
+    )
+  })
+
+  test("animated('reject') rejects animations", async () => {
+    // The AVIF brand is checked before parsing anything else.
+    const { avis: avisInput } = await avis()
+    for (const input of [await animated('gif'), await animated('webp'), await apng(), avisInput]) {
       await assertRejectsWithCode(
         pool.prepare(input).animated('reject').png().toBuffer(),
         'ERR_ANIMATED',

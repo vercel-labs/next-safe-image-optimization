@@ -160,7 +160,7 @@ Valid formats are `'jpeg'`, `'png'`, `'webp'`, `'gif'`, `'tiff'`, `'avif'`, and 
 
 Support for animated inputs (APNG, animated WebP, animated GIF, and AVIF sequences) is limited.
 
-- **`'first-frame'`** (default): Decode only the first frame.
+- **`'first-frame'`** (default): Decode only the first frame. For AVIF sequences, this is the file's still image (usually the first frame). AVIF sequences without a still image are rejected with `ERR_ANIMATED`.
 - **`'reject'`**: Reject animated inputs with `ERR_ANIMATED` before decoding any pixels.
 
 ### `.limitInputPixels(pixels)`

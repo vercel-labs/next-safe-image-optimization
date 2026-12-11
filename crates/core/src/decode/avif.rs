@@ -3,7 +3,9 @@
 //! (C), so `decode::raster_decoder` uses this instead.
 //!
 //! Known gap: avif-parse doesn't expose `colr` (ICC), `irot`/`imir` (orientation), or `clap`
-//! (cropping), so they're ignored. Grid (tiled) images and image sequences are rejected.
+//! (cropping), so they're ignored. Grid (tiled) images are rejected. For image sequences, this
+//! decodes the primary still image (which libavif makes the first frame), and rejects sequences
+//! without one: avif-parse doesn't read tracks.
 
 use std::io::Read;
 
@@ -18,7 +20,7 @@ use image::{ColorType, ImageDecoder, ImageError, ImageFormat, ImageResult};
 pub const EXTENSION: &str = "avif";
 
 /// An ISOBMFF `ftyp` box (after its size) with the still image (`avif`) or sequence (`avis`)
-/// major brand. avif-parse rejects sequences with a clearer error than image-rs.
+/// major brand. image-rs doesn't detect sequences.
 pub const SIGNATURES: [&[u8]; 2] = [b"\0\0\0\0ftypavif", b"\0\0\0\0ftypavis"];
 /// Ignores the box size.
 pub const SIGNATURE_MASK: &[u8] = b"\0\0\0\0\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF";
@@ -47,13 +49,31 @@ pub struct AvifDecoder {
 }
 
 impl AvifDecoder {
-    pub fn new(mut reader: impl Read) -> ImageResult<Self> {
+    pub fn new(input: &[u8]) -> ImageResult<Self> {
+        // avif-parse rejects the `avis` major brand outright, but sequences usually also have a
+        // still image (libavif's is the first frame), so it's given that with an `avif` brand.
+        let is_sequence = input.get(4..12) == Some(b"ftypavis");
+        let mut ftyp = input.get(..12).unwrap_or(input).to_owned();
+        if is_sequence {
+            ftyp[8..12].copy_from_slice(b"avif");
+        }
+        let mut reader = ftyp.as_slice().chain(&input[ftyp.len()..]);
+
         // Concurrency comes from running more workers: with one thread, rav1d decodes on the
         // calling thread, and nothing is spawned (which wasm doesn't support).
         let mut options = avif_decode::Options::default();
         options.threads = Some(1);
         let decoder = avif_decode::Decoder::from_reader_with_options(&mut reader, options)
-            .map_err(map_err)?;
+            .map_err(|err| match err {
+                avif_decode::Error::Avif(avif_parse::Error::InvalidData("missing meta"))
+                    if is_sequence =>
+                {
+                    map_err(avif_decode::Error::Unsupported(
+                        "AVIF sequences without a still image",
+                    ))
+                }
+                err => map_err(err),
+            })?;
         let format = decoder.output_format().map_err(map_err)?;
         Ok(AvifDecoder { decoder, format })
     }
@@ -87,8 +107,7 @@ impl ImageDecoder for AvifDecoder {
     }
 }
 
-/// Image sequences have the `avis` brand, as their major brand (which avif-parse rejects) or a
-/// compatible brand (alongside a still image, which avif-parse decodes).
+/// Image sequences have the `avis` brand, as their major brand or a compatible brand.
 pub fn has_sequence_brand(input: &[u8]) -> bool {
     let Some(size) = input.first_chunk::<4>() else {
         return false;

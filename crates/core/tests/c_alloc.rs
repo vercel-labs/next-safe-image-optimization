@@ -1,5 +1,5 @@
 //! Checks that libwebp's and mozjpeg's allocations are counted (see `.cargo/config.toml` and
-//! `crates/core/src/c_alloc.rs`). In its own test binary, without `ExitOnOom` as the global allocator,
+//! `crates/core/src/alloc.c`). In its own test binary, without `ExitOnOom` as the global allocator,
 //! so that only the C libraries change the count, and nothing else runs at the same time.
 
 use nsio_core::allocated_bytes;

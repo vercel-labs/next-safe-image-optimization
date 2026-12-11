@@ -376,6 +376,8 @@ function toUint8Array(input: Input): Uint8Array {
 /** Same as `DEFAULT_OUTPUT_BYTES` in `crates/core/src/limits.rs`. */
 const DEFAULT_LIMIT_OUTPUT_BYTES = 128 * 1024 * 1024
 const DEFAULT_LIMIT_PROCESS_MEMORY = 768 * 1024 * 1024
+/** Next.js's default `experimental.imgOptTimeoutInSeconds`. */
+const DEFAULT_TIMEOUT_MS = 7_000
 const BACKENDS: readonly BackendName[] = ['native', 'wasm']
 const BACKEND_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND'
 const DISABLE_LIBAVIF_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF'
@@ -643,7 +645,9 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   #limits: Unchecked<LimitOptions> = {}
   /** Validated here, because the response's maximum size depends on it. */
   #limitOutputBytes: number | undefined
-  #timeoutMs: number | undefined
+  /** 0 is no limit. */
+  #timeoutMs = DEFAULT_TIMEOUT_MS
+  /** 0 is no limit, and `undefined` is half of `#timeoutMs`. */
   #decodeTimeoutMs: number | undefined
   #autoOrient = false
   #rotate: unknown
@@ -719,12 +723,11 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
    * seconds). The time starts when a worker picks up the image, not while it waits for a free
    * worker. The worker is killed when the time runs out, so this works even if a decoder hangs.
    *
-   * 0 means no limit, and is the default (like sharp), but you should set a timeout for untrusted
-   * input. Otherwise, an image that's slow to process can occupy a worker indefinitely.
+   * Default: 7000 (7 seconds, like Next.js's `experimental.imgOptTimeoutInSeconds`). 0 means no
+   * limit (not recommended): an image that's slow to process could occupy a worker indefinitely.
    */
   timeoutMs(ms: number): this {
-    checkMs('timeoutMs', ms)
-    this.#timeoutMs = ms === 0 ? undefined : ms
+    this.#timeoutMs = checkMs('timeoutMs', ms)
     return this
   }
 
@@ -738,11 +741,12 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
    * `metadata()` only decodes the header, so this applies to all of it.
    *
    * A compromised worker could report that it has decoded the image early, so this doesn't replace
-   * `timeoutMs()`. 0 means no limit, and is the default.
+   * `timeoutMs()`. 0 means no limit.
+   *
+   * Default: half of `timeoutMs()` (no limit if `timeoutMs()` is 0).
    */
   decodeTimeoutMs(ms: number): this {
-    checkMs('decodeTimeoutMs', ms)
-    this.#decodeTimeoutMs = ms === 0 ? undefined : ms
+    this.#decodeTimeoutMs = checkMs('decodeTimeoutMs', ms)
     return this
   }
 
@@ -875,10 +879,11 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
     const disposed = this.#disposed.signal
     const checked = checkSignal(signal)
     const combined = checked === undefined ? disposed : AbortSignal.any([checked, disposed])
+    const decodeTimeoutMs = this.#decodeTimeoutMs ?? this.#timeoutMs / 2
     const promise = this.#pool.run(this.#input, kind, options, {
       limitOutputBytes: this.#limitOutputBytes,
-      timeoutMs: this.#timeoutMs,
-      decodeTimeoutMs: this.#decodeTimeoutMs,
+      timeoutMs: this.#timeoutMs || undefined,
+      decodeTimeoutMs: decodeTimeoutMs || undefined,
       signal: combined,
     })
     this.#pending.add(promise)

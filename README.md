@@ -193,7 +193,7 @@ Default: `128 * 1024 * 1024` (128 MiB). `0` disables this limit (not recommended
 
 Limits the total wall time of processing in milliseconds, _after_ a worker process gets the image from the queue. If the timer expires, the worker is killed.
 
-Default: `0` (no limit). Always set a timeout when handling untrusted images.
+Default: `7_000` (7 seconds). `0` disables this limit (not recommended).
 
 ### `.decodeTimeoutMs(ms)`
 
@@ -203,7 +203,7 @@ Decoding is often much faster than encoding, but time complexity bugs in a decod
 
 When used with `.metadata()`, this applies to the entire request, and behaves the same as `.timeoutMs()`.
 
-Default: `0` (no limit).
+Default: Half of [`.timeoutMs()`](#timeoutmsms). `0` disables this limit (not recommended).
 
 ### Cancellation
 

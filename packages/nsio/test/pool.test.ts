@@ -88,6 +88,36 @@ describe('pool', () => {
     assert.equal(new Pool().backend, backend)
   })
 
+  test('default timeouts', async () => {
+    const pool = new Pool()
+    let received: object | undefined
+    ;(pool as unknown as InternalPool).run = (_input, _kind, _options, runOptions) => {
+      const { timeoutMs, decodeTimeoutMs } = runOptions
+      received = { timeoutMs, decodeTimeoutMs }
+      return Promise.resolve({ width: 1, height: 1, orientation: 1 })
+    }
+    const timeouts = async (
+      configure: (pipeline: ReturnType<Pool['prepare']>) => unknown = () => {},
+    ) => {
+      const pipeline = pool.prepare(new Uint8Array(1))
+      configure(pipeline)
+      await pipeline.metadata()
+      return received
+    }
+    const expected = (timeoutMs?: number, decodeTimeoutMs?: number) => ({
+      timeoutMs,
+      decodeTimeoutMs,
+    })
+    assert.deepEqual(await timeouts(), expected(7000, 3500))
+    assert.deepEqual(await timeouts((p) => p.timeoutMs(1000)), expected(1000, 500))
+    assert.deepEqual(await timeouts((p) => p.timeoutMs(0)), expected(undefined, undefined))
+    assert.deepEqual(await timeouts((p) => p.decodeTimeoutMs(0)), expected(7000, undefined))
+    assert.deepEqual(
+      await timeouts((p) => p.timeoutMs(0).decodeTimeoutMs(100)),
+      expected(undefined, 100),
+    )
+  })
+
   test('very long timeouts never expire', async () => {
     const input = await fromRaw(pattern(8, 8)).png().toBuffer()
     // 0 is no timeout. The others are more than 2 ** 31 - 1 ms, which `setTimeout` would treat as

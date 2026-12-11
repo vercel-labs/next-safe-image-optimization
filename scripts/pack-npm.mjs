@@ -8,7 +8,7 @@
 //   (`safe-image-optimization-worker.<platform>`, from scripts/build-native.mjs), with `os`, `cpu`,
 //   and `libc` fields, so package managers only install the one that matches.
 // - `@next/safe-image-optimization-wasm32`: `safe-image-optimization.wasm`, from
-//   `target/wasm32-wasip1/release/nsio_wasm.wasm` (scripts/build-wasm.mjs).
+//   `target/wasm32-wasip1/release/nsio_wasm.opt.wasm` (scripts/build-wasm.mjs).
 // - `@next/safe-image-optimization-{freebsd,webcontainers}-wasm`: the same, with `os` or `cpu`
 //   fields, so that the module is only installed by default where there's no native worker.
 //
@@ -131,7 +131,7 @@ if (!existsSync(wasm)) {
 module.exports = wasm
 `,
       [WASM_FILE]: {
-        from: join(root, 'target', 'wasm32-wasip1', 'release', 'nsio_wasm.wasm'),
+        from: join(root, 'target', 'wasm32-wasip1', 'release', 'nsio_wasm.opt.wasm'),
         hint: 'Build it with `pnpm build:wasm:release`.',
       },
       'README.md': `# ${name}\n\n${description} ${readme}\n`,

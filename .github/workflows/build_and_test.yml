@@ -172,6 +172,8 @@ jobs:
     env:
       WASI_SDK_VERSION: '34'
       WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+      BINARYEN_VERSION: '134.a'
+      BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,14 +200,26 @@ jobs:
           echo "$WASI_SDK_SHA256  $dir/wasi-sdk.tar.gz" | sha256sum -c -
           tar -xzf "$dir/wasi-sdk.tar.gz" -C "$dir" --strip-components=1
           echo "WASI_SDK_PATH=$dir" >> "$GITHUB_ENV"
+      # wasm-opt, for release builds. See scripts/build-wasm.mjs.
+      - name: Install binaryen
+        id: binaryen
+        background: true
+        run: |
+          dir="$RUNNER_TEMP/binaryen"
+          mkdir -p "$dir"
+          curl --retry 3 -fsSL -o "$dir/binaryen.tar.gz" \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN_VERSION/binaryen-version_$BINARYEN_VERSION-x86_64-linux.tar.gz"
+          echo "$BINARYEN_SHA256  $dir/binaryen.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/binaryen.tar.gz" -C "$dir" --strip-components=1
+          echo "BINARYEN_PATH=$dir" >> "$GITHUB_ENV"
       - run: npm install --global pnpm@12.11.2
       - run: pnpm install --frozen-lockfile
-      - wait: [rust, wasi-sdk]
+      - wait: [rust, wasi-sdk, binaryen]
       - run: pnpm exec turbo run build:wasm:release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wasm32-wasip1
-          path: target/wasm32-wasip1/release/nsio_wasm.wasm
+          path: target/wasm32-wasip1/release/nsio_wasm.opt.wasm
           if-no-files-found: error
 
   # The full range of Node.js versions is only tested on Linux (glibc) and wasm. Other platforms only
@@ -489,7 +503,7 @@ jobs:
       - run: node --test packages/nsio/test/*.test.js
         env:
           NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND: wasm
-          NEXT_SAFE_IMAGE_OPTIMIZATION_WASM_PATH: ${{ github.workspace }}/target/wasm32-wasip1/release/nsio_wasm.wasm
+          NEXT_SAFE_IMAGE_OPTIMIZATION_WASM_PATH: ${{ github.workspace }}/target/wasm32-wasip1/release/nsio_wasm.opt.wasm
 
   # Counts the instructions the worker executes for the benchmark's pipelines, on the pull request
   # and on its base, and writes both to the job summary (packages/bench/instructions.ts). Counts

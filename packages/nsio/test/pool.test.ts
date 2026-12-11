@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -45,6 +45,12 @@ describe('pool', () => {
     }
     for (const idleTimeoutMs of [0, 1.5, 3_000_000_000]) {
       new Pool({ idleTimeoutMs })
+    }
+    for (const maxThreadsPerImage of [0, 1.5, 65, NaN, '2']) {
+      assert.throws(() => new Pool({ maxThreadsPerImage: maxThreadsPerImage as never }), TypeError)
+    }
+    for (const maxThreadsPerImage of [1, 64]) {
+      new Pool({ maxThreadsPerImage })
     }
     assert.throws(() => new Pool({ forkServer: 'yes' as never }), TypeError)
     assert.throws(() => new Pool({ disableLibAvif: 1 as never }), TypeError)
@@ -254,6 +260,49 @@ describe('pool', () => {
       )
     }
     new Pool({ limitProcessMemoryBytes: 0 })
+  })
+})
+
+describe('capabilities().sandbox', () => {
+  const qemu = process.env.NSIO_TEST_QEMU === '1'
+  const linux = process.platform === 'linux'
+  const defaultThreads = Math.min(4, availableParallelism())
+
+  for (const forkServer of [true, false]) {
+    test(`reports the workers' sandbox${forkServer ? '' : ' without the fork server'}`, async () => {
+      await using pool = new Pool({ forkServer })
+      const { sandbox } = await pool.capabilities()
+      if (backend === 'wasm') {
+        assert.deepEqual(sandbox, {
+          isolation: 'wasm',
+          maxThreadsPerImage: 1,
+          threadsUnsupportedReason: 'WASM',
+        })
+        return
+      }
+      // CI's riscv64 tests run under QEMU, which doesn't support seccomp.
+      const isolation = linux && !qemu ? 'seccomp' : 'none'
+      // Elsewhere, there's no sandbox to enforce the limit, so workers always use more threads.
+      const reason = !linux
+        ? undefined
+        : !forkServer
+          ? 'NO_FORK_SERVER'
+          : qemu
+            ? 'UNSUPPORTED_KERNEL'
+            : undefined
+      const threads = reason === undefined ? defaultThreads : 1
+      assert.deepEqual(sandbox, {
+        isolation,
+        maxThreadsPerImage: threads,
+        ...(reason === undefined ? {} : { threadsUnsupportedReason: reason }),
+      })
+    })
+  }
+
+  test('an explicit maxThreadsPerImage', { skip: backend === 'wasm' }, async () => {
+    await using pool = new Pool({ maxThreadsPerImage: 7 })
+    const { sandbox } = await pool.capabilities()
+    assert.equal(sandbox.maxThreadsPerImage, sandbox.threadsUnsupportedReason ? 1 : 7)
   })
 })
 

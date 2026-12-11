@@ -29,6 +29,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::limits::Limits;
 use crate::pipeline;
 use crate::request::{self, Request};
+use crate::sandbox::{self, Sandbox};
 
 /// Worker exit codes, besides 0 (stdin closed).
 #[typeshare]
@@ -92,6 +93,7 @@ struct MetadataResponse {
 #[derive(Serialize)]
 struct CapabilitiesResponse {
     avif: AvifSupport,
+    sandbox: Sandbox,
 }
 
 /// Either `reason` and `message` (unsupported), or the rest (supported).
@@ -255,6 +257,7 @@ fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec
         Request::Capabilities(_) => {
             let response = Response::Capabilities(CapabilitiesResponse {
                 avif: avif_support(),
+                sandbox: sandbox::sandbox(),
             });
             (response, Vec::new())
         }
@@ -338,6 +341,11 @@ mod tests {
                 assert!(avif["message"].is_string());
             }
         }
+        // Nothing sets the sandbox in tests.
+        assert_eq!(
+            response["meta"]["sandbox"],
+            json!({"isolation": "none", "maxThreadsPerImage": 1})
+        );
         assert!(data.is_empty());
     }
 

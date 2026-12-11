@@ -105,6 +105,11 @@ const ERROR_CODES: readonly `${generated.ErrorCode}`[] = Object.values(generated
 const AVIF_UNSUPPORTED_REASONS: readonly `${generated.AvifUnsupportedReason}`[] = Object.values(
   generated.AvifUnsupportedReason,
 )
+const ISOLATIONS: readonly `${generated.Isolation}`[] = Object.values(generated.Isolation)
+const THREADS_UNSUPPORTED_REASONS: readonly `${generated.ThreadsUnsupportedReason}`[] =
+  Object.values(generated.ThreadsUnsupportedReason)
+/** libaom's limit. */
+export const MAX_THREADS_PER_IMAGE = 64
 
 /** The most JSON a response may have. The worker truncates long messages to stay well under it. */
 export const MAX_JSON_BYTES = 64 * 1024
@@ -146,7 +151,7 @@ export class InvalidResponseError extends Error {}
 export type Response =
   | { kind: 'transform'; data: Buffer; info: OutputInfo }
   | ({ kind: 'metadata' } & generated.MetadataResponse)
-  | { kind: 'capabilities'; avif: AvifSupport }
+  | { kind: 'capabilities'; avif: AvifSupport; sandbox: generated.Sandbox }
   | ({ kind: 'error' } & generated.ErrorResponse)
 
 /** `generated.AvifSupport`, validated. */
@@ -254,8 +259,28 @@ export function decodeResponse(response: Uint8Array, kind: RequestKind): Respons
       }
     case 'capabilities': {
       const avif = object(meta.avif, 'avif')
+      const sandbox = object(meta.sandbox, 'sandbox')
+      const threadsUnsupportedReason =
+        sandbox.threadsUnsupportedReason === undefined
+          ? undefined
+          : oneOf(
+              sandbox.threadsUnsupportedReason,
+              'sandbox.threadsUnsupportedReason',
+              THREADS_UNSUPPORTED_REASONS,
+            )
+      const maxThreadsPerImage = integer(
+        sandbox.maxThreadsPerImage,
+        'sandbox.maxThreadsPerImage',
+        1,
+        MAX_THREADS_PER_IMAGE,
+      )
       return {
         kind: type,
+        sandbox: {
+          isolation: oneOf(sandbox.isolation, 'sandbox.isolation', ISOLATIONS),
+          maxThreadsPerImage,
+          ...(threadsUnsupportedReason === undefined ? {} : { threadsUnsupportedReason }),
+        },
         avif: boolean(avif.supported, 'avif.supported')
           ? {
               supported: true,

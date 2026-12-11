@@ -42,9 +42,44 @@ export interface AvifSupport {
 	library?: string;
 }
 
+/** How the worker is isolated, besides being a separate process (or wasm instance). */
+export enum Isolation {
+	/** seccomp filters (Linux). */
+	Seccomp = "seccomp",
+	/** A wasm instance, which can only call its imports. */
+	Wasm = "wasm",
+	/** Nothing else. */
+	None = "none",
+}
+
+/** Why the worker can only use one thread to encode an image. */
+export enum ThreadsUnsupportedReason {
+	/** The wasm module can't start threads. */
+	Wasm = "WASM",
+	/** On Linux, only the fork server can supervise a worker's threads. */
+	NoForkServer = "NO_FORK_SERVER",
+	/**
+	 * The kernel doesn't support seccomp's user notifications with `CONTINUE` (Linux 5.5), or
+	 * seccomp at all (like QEMU's user mode emulation).
+	 */
+	UnsupportedKernel = "UNSUPPORTED_KERNEL",
+}
+
+export interface Sandbox {
+	isolation: `${Isolation}`;
+	/**
+	 * How many threads libaom may encode an image with, including the calling thread: the
+	 * `maxThreadsPerImage` pool option, or 1 if the worker can't start threads. At least 1.
+	 */
+	maxThreadsPerImage: number;
+	/** Why the worker can only use one thread, if so (even if only one was requested). */
+	threadsUnsupportedReason?: `${ThreadsUnsupportedReason}`;
+}
+
 /** Only AVIF output varies: every worker supports the other formats. */
 export interface CapabilitiesResponse {
 	avif: AvifSupport;
+	sandbox: Sandbox;
 }
 
 export enum ErrorCode {
@@ -145,7 +180,7 @@ export enum OutputFormat {
 	Png = "png",
 	Webp = "webp",
 	Gif = "gif",
-	/** Only if the worker can load the system's libavif (see `Pool.outputFormats()`). */
+	/** Only if the worker can load the system's libavif (see `Pool.capabilities()`). */
 	Avif = "avif",
 }
 

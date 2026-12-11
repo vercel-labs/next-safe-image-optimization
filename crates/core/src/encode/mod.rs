@@ -27,7 +27,7 @@ pub enum OutputFormat {
     Png,
     Webp,
     Gif,
-    /// Only if the worker can load the system's libavif (see `Pool.outputFormats()`).
+    /// Only if the worker can load the system's libavif (see `Pool.capabilities()`).
     Avif,
 }
 
@@ -92,17 +92,26 @@ fn c_encoder_bytes(img: &DynamicImage, spec: &OutputSpec) -> u64 {
         // borders: a 65536x1 image needs about as much as 65536x64, and a 64x64 one 5 MiB. Alpha
         // (a second, monochrome AV1 image) adds little, and so does effort. libaom needs fewer
         // bytes per pixel as images grow, so this is up to 15% low around 4 MP, and 15% (4:4:4) to
-        // 35% high at 16 MP.
+        // 35% high at 16 MP. With more threads, libaom needs a little more for each (and each one's
+        // 1 MiB stack counts against `RLIMIT_DATA`), and some more for the image (measured: 9 MiB
+        // more for 2 threads at 16 MP, and 17 MiB more for 8).
         OutputSpec::Avif(spec) => {
             let bytes_per_pixel = if !gray && (spec.lossless || !spec.subsample) {
                 36
             } else {
                 24
             };
+            let threads = u64::from(crate::sandbox::sandbox().max_threads_per_image);
+            let thread_bytes = if threads > 1 {
+                (width * height).saturating_add((threads - 1) * AVIF_THREAD_BYTES)
+            } else {
+                0
+            };
             return (width + AVIF_BORDER)
                 .saturating_mul(height + AVIF_BORDER)
                 .saturating_mul(bytes_per_pixel)
-                .saturating_add(AVIF_FIXED_BYTES);
+                .saturating_add(AVIF_FIXED_BYTES)
+                .saturating_add(thread_bytes);
         }
         _ => 0,
     };
@@ -112,6 +121,8 @@ fn c_encoder_bytes(img: &DynamicImage, spec: &OutputSpec) -> u64 {
 /// What fits the measurements, not libaom's actual borders, which depend on its version.
 const AVIF_BORDER: u64 = 128;
 const AVIF_FIXED_BYTES: u64 = 8 * 1024 * 1024;
+/// For each thread besides the calling one.
+const AVIF_THREAD_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn encode(img: DynamicImage, spec: &OutputSpec, limits: &Limits) -> Result<Encoded> {
     let (width, height) = (img.width(), img.height());

@@ -17,7 +17,7 @@ import {
 
 const pool = defaultPool()
 const backend = pool.backend
-const formats = await pool.outputFormats()
+const formats = (await pool.capabilities()).outputFormats
 const avif = formats.avif
 // CI installs libavif, so that these tests can't silently skip there.
 if (process.env.NSIO_TEST_REQUIRE_AVIF === '1') {
@@ -55,13 +55,13 @@ function chromaSubsamplingOf(avif: Buffer): string {
 
 async function avifSupport(pool: Pool): Promise<OutputFormats['avif']> {
   try {
-    return (await pool.outputFormats()).avif
+    return (await pool.capabilities()).outputFormats.avif
   } finally {
     await pool.close()
   }
 }
 
-describe('outputFormats()', () => {
+describe('capabilities().outputFormats', () => {
   test('lists every output format', async () => {
     for (const format of ['jpeg', 'png', 'webp', 'gif'] as const) {
       assert.deepEqual(formats[format], { supported: true })
@@ -183,6 +183,55 @@ describe('avif output', { skip: !avif.supported }, () => {
     assert.ok(low.length < high.length, `${low.length} >= ${high.length}`)
     await assertSimilar(high, input, 3)
   })
+
+  // On Linux, each of libaom's threads (and each one exiting) waits for the fork server's approval,
+  // so encoding fails if that doesn't work. Each worker encodes several images with alpha, so
+  // libaom starts threads for each image's color and alpha encoders, one after the other, which
+  // only fits in the limit if exited threads are counted.
+  for (const forkServer of [true, false]) {
+    test(
+      `maxThreadsPerImage${forkServer ? '' : ' without the fork server'}`,
+      { skip: backend === 'wasm' },
+      async () => {
+        const raw = pattern(640, 480, 4)
+        const input = await fromRaw(raw).png().toBuffer()
+        const encode = async (maxThreadsPerImage: number) => {
+          await using threaded = new Pool({
+            maxThreadsPerImage,
+            maxWorkers: 1,
+            replaceWorkerAfter: 3,
+            forkServer,
+          })
+          const { sandbox } = await threaded.capabilities()
+          const images = await Promise.all(
+            [0, 1, 2].map(() => threaded.prepare(input).avif({ effort: 6 }).toBuffer()),
+          )
+          return { sandbox, images }
+        }
+        const [one, two, four] = [await encode(1), await encode(2), await encode(4)]
+        const linux = process.platform === 'linux'
+        const supported = !linux || (forkServer && process.env.NSIO_TEST_QEMU !== '1')
+        assert.equal(
+          two.sandbox.threadsUnsupportedReason,
+          supported ? undefined : linux && forkServer ? 'UNSUPPORTED_KERNEL' : 'NO_FORK_SERVER',
+        )
+        assert.equal(one.sandbox.maxThreadsPerImage, 1)
+        assert.equal(two.sandbox.maxThreadsPerImage, supported ? 2 : 1)
+        assert.equal(four.sandbox.maxThreadsPerImage, supported ? 4 : 1)
+        for (const data of [...one.images, ...two.images, ...four.images]) {
+          await assertSimilar(data, input, 6, 4)
+        }
+        for (const data of [...two.images, ...four.images]) {
+          // libaom's output only depends on whether it's multi-threaded.
+          assert.deepEqual(data, supported ? two.images[0] : one.images[0])
+        }
+        if (supported) {
+          // So this fails if workers silently used one thread.
+          assert.notDeepEqual(two.images[0], one.images[0], 'the same as with one thread')
+        }
+      },
+    )
+  }
 
   test('invalid options', async () => {
     const input = await fromRaw(rgb).png().toBuffer()

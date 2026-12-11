@@ -139,7 +139,7 @@ Encodes as a single-frame GIF.
 
 ### `.avif([options])`
 
-Encodes as 8-bit AVIF using the system's [libavif] with libaom. If libavif can't be loaded, this rejects with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see [AVIF output](docs/avif.md) and [`pool.outputFormats()`](#pooloutputformats)).
+Encodes as 8-bit AVIF using the system's [libavif] with libaom. If libavif can't be loaded, this rejects with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see [AVIF output](docs/avif.md) and [`pool.capabilities()`](#poolcapabilities)).
 
 - **`quality`**: Compression quality, `1`–`100`. Default: `50`.
 - **`lossless`**: Use lossless compression (ignores `quality` and `chromaSubsampling`). Default: `false`.
@@ -226,10 +226,30 @@ const pool = new Pool({
    * How many processes (or wasm instances) can be used to process requests in parallel. Workers are
    * created lazily. Each worker processes a single image at a time.
    *
-   * In future versions of this library, some codecs may use their own thread pools to process parts
-   * of the same image in parallel, so this is not a hard cap on total parallelism or CPU usage.
+   * Each worker can use up to `maxThreadsPerImage` threads, so the total number of threads can be up
+   * to `maxWorkers * maxThreadsPerImage`.
    */
   maxWorkers: os.availableParallelism(),
+  /**
+   * How many threads each worker may use to encode a single image, including its main thread.
+   * Currently, only AVIF encoding (with `libaom`) uses more than one thread.
+   *
+   * Extra threads make a single image faster, but don't improve throughput when every worker is
+   * busy. AVIF output with more than one thread can differ slightly from single-threaded output
+   * (but not between other thread counts).
+   *
+   * On Linux, the kernel enforces this limit, even for a compromised worker: each new thread waits
+   * for the fork server to approve it (using `seccomp`'s user notifications). That needs Linux 5.5
+   * or later, and the fork server (`forkServer`). Otherwise, workers can't start any threads, and
+   * use one. On macOS and Windows, workers aren't sandboxed, so the limit isn't enforced. When
+   * using WASM, workers always use one thread. `Pool.capabilities()` reports what workers actually use.
+   *
+   * At most 64.
+   *
+   * Default: `min(4, os.availableParallelism())` where workers can use more than one thread, and
+   * `1` elsewhere (see `Pool.capabilities()`)
+   */
+  maxThreadsPerImage: Math.min(4, os.availableParallelism()),
   /**
    * The number of images a worker process (or WASM instance) processes, one after another, before
    * it's terminated and replaced.
@@ -308,12 +328,21 @@ async function encodeManyWithNewPool(inputImages) {
 
 [`await using` syntax]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/await_using
 
-### `pool.outputFormats()`
+### `pool.capabilities()`
 
-Reports which output formats the pool supports. AVIF support depends on a system installation of `libavif` (see [AVIF output](docs/avif.md)).
+Reports which output formats the pool supports, and how its workers are sandboxed.
 
 ```js
-const formats = await defaultPool().outputFormats()
+const { outputFormats, sandbox } = await defaultPool().capabilities()
+```
+
+This API is asynchronous because it queries a worker (starting one if needed), and rejects if the worker fails to start.
+
+#### `outputFormats`
+
+AVIF support depends on a system installation of `libavif` (see [AVIF output](docs/avif.md)).
+
+```js
 // {
 //   jpeg: { supported: true },
 //   png: { supported: true },
@@ -328,7 +357,21 @@ const formats = await defaultPool().outputFormats()
 
 When AVIF is unavailable, `avif` is `{ supported: false, reason, message }` (see [Checking availability](docs/avif.md#checking-availability)).
 
-This API is asynchronous because it queries a worker (starting one if needed), and rejects if the worker fails to start.
+#### `sandbox`
+
+How the pool's workers are sandboxed, and how many threads each one may use to encode an image (see the `maxThreadsPerImage` pool option).
+
+```js
+// On Linux 5.5+, with the fork server:
+// {
+//   isolation: 'seccomp',
+//   maxThreadsPerImage: 4,
+// }
+```
+
+- **`isolation`**: `'seccomp'` (Linux worker processes, with `seccomp` filters), `'wasm'` (the WASM backend), or `'none'` (native workers on macOS and Windows, which are separate processes without a further sandbox).
+- **`maxThreadsPerImage`**: how many threads each worker may encode an image with: the pool option (or its default), or `1` if workers can't use more. With `'seccomp'` isolation, the kernel enforces it, even for a compromised worker. With `'none'`, it isn't enforced.
+- **`threadsUnsupportedReason`**: why workers can only use one thread, if they can't use more: `'NO_FORK_SERVER'` (on Linux, only the fork server can approve workers' threads), `'UNSUPPORTED_KERNEL'` (Linux before 5.5, or an environment without `seccomp`, like QEMU's user mode emulation), or `'WASM'`.
 
 ## Errors
 
@@ -356,7 +399,7 @@ There are a couple of cases where `SafeImageOptimizationError` is not used:
 ### Error codes
 
 - **`ERR_UNSUPPORTED_INPUT_FORMAT`**: The input format is not in `.allowInputFormats()`, or the image uses format features that are unsupported (e.g. YCbCr or a tiled/grid AVIF).
-- **`ERR_UNSUPPORTED_OUTPUT_FORMAT`**: The output format isn't supported: AVIF when libavif couldn't be loaded (see [`pool.outputFormats()`](#pooloutputformats)).
+- **`ERR_UNSUPPORTED_OUTPUT_FORMAT`**: The output format isn't supported: AVIF when libavif couldn't be loaded (see [`pool.capabilities()`](#poolcapabilities)).
 - **`ERR_ANIMATED`**: The input image is animated and `.animated('reject')` was set.
 - **`ERR_LIMIT_EXCEEDED`**: Processing exceeded `.limitInputPixels()`, `.limitAllocatorMemoryBytes()`, `.limitOutputBytes()`, or a format's maximum output dimensions.
 - **`ERR_DECODE_FAILED`**: The input image is malformed or could not be decoded.

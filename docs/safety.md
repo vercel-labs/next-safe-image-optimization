@@ -14,7 +14,7 @@ Most image-parsing vulnerabilities occur while decoding untrusted input. Every s
 
 C libraries (`libwebp` for lossy WebP, `mozjpeg` when `mozjpeg: true` is enabled, and the system's [`libavif`](avif.md) for AVIF) are only used for encoding, where the input is already validated pixel data produced by this library.
 
-Native workers try to load `libavif` at startup, before installing `seccomp` on Linux. When the fork server is enabled, it loads `libavif` before forking. The safety model treats the application's working directory, native library search paths, and worker configuration as trusted. Only `libaom` is used for encoding, because `rav1e` and `SVT-AV1` spawn threads that `seccomp` blocks.
+Native workers try to load `libavif` at startup, before installing `seccomp` on Linux. When the fork server is enabled, it loads `libavif` before forking. The safety model treats the application's working directory, native library search paths, and worker configuration as trusted. Only `libaom` is used for encoding: its threads are limited by `maxThreadsPerImage` (see [Threads](#threads)), and `rav1e` and `SVT-AV1` aren't supported in the sandbox.
 
 ## Process isolation
 
@@ -43,7 +43,19 @@ Linux and WebAssembly enforce platform-level memory limits. On Linux, this is ac
 
 On Linux and macOS, each pool starts a lightweight helper process (the fork server) that forks new workers instead of spawning each worker binary from scratch. The helper process never touches image data and only receives spawn and termination commands from the Node.js process.
 
-Forking makes starting replacement workers much faster, with one trade-off: forked workers inherit the helper process's memory layout (ASLR) rather than getting a randomized layout on every spawn. If you prefer each worker to be spawned independently with a fresh memory layout, pass `forkServer: false` when creating a `Pool`.
+Forking makes starting replacement workers much faster, with one trade-off: forked workers inherit the helper process's memory layout (ASLR) rather than getting a randomized layout on every spawn. If you prefer each worker to be spawned independently with a fresh memory layout, pass `forkServer: false` when creating a `Pool`. On Linux, that also limits workers to one thread (see below).
+
+### Threads
+
+The `maxThreadsPerImage` pool option sets how many threads each worker may use to encode an image (currently only AVIF uses more than one). On Linux, the kernel enforces it, even for a compromised worker:
+
+- The `seccomp` filter sends each worker's thread creation (`clone`) and thread exits to the fork server, using `seccomp`'s [user notifications](https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html). The fork server counts each worker's live threads, and rejects a new thread over the limit. A thread can't fake exiting, because the fork server's approval lets the thread exit.
+- Only `clone` with the flags that glibc uses for a thread is allowed. Creating a process (like `fork`) is still blocked, and `clone3` fails, so that glibc falls back to `clone`, whose flags the filter can check.
+- If workers can't use more than one thread, they can't create any threads at all. That's the case with `maxThreadsPerImage: 1`, without the fork server (`forkServer: false`), and on kernels that don't support user notifications (before Linux 5.5), which the fork server checks when it starts.
+
+`pool.capabilities()` reports which of these applies (its `sandbox`). Allowing threads gives a compromised worker a little more of the kernel to attack: the system calls that new threads need (`rseq` and `set_robust_list`), and races between threads, which some kernel exploits rely on. Set `maxThreadsPerImage: 1` to avoid that.
+
+On macOS and Windows, workers aren't sandboxed, so the limit isn't enforced: `libaom` creates its own threads.
 
 ## Memory and CPU limits
 

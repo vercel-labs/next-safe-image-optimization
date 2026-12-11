@@ -3,7 +3,13 @@ import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
 
 import { NativeBackend, findWorker } from './native.js'
-import { MAX_JSON_BYTES, VERSION, encodeOptions, invalidOptions } from './protocol.js'
+import {
+  MAX_JSON_BYTES,
+  MAX_THREADS_PER_IMAGE,
+  VERSION,
+  encodeOptions,
+  invalidOptions,
+} from './protocol.js'
 import type {
   Backend,
   LimitOptions,
@@ -41,12 +47,32 @@ export interface PoolOptions {
    * How many processes (or WASM instances) can be used to process requests in parallel. Workers are
    * created lazily. Each worker processes a single image at a time.
    *
-   * In future versions of this library, some codecs may use their own thread pools to process parts
-   * of the same image in parallel, so this is not a hard cap on total parallelism or CPU usage.
+   * Each worker can use up to `maxThreadsPerImage` threads, so the total number of threads can be up
+   * to `maxWorkers * maxThreadsPerImage`.
    *
    * Default: `os.availableParallelism()`
    */
   maxWorkers?: number
+  /**
+   * How many threads each worker may use to encode a single image, including its main thread.
+   * Currently, only AVIF encoding (with `libaom`) uses more than one thread.
+   *
+   * Extra threads make a single image faster, but don't improve throughput when every worker is
+   * busy. AVIF output with more than one thread can differ slightly from single-threaded output
+   * (but not between other thread counts).
+   *
+   * On Linux, the kernel enforces this limit, even for a compromised worker: each new thread waits
+   * for the fork server to approve it (using `seccomp`'s user notifications). That needs Linux 5.5
+   * or later, and the fork server (`forkServer`). Otherwise, workers can't start any threads, and
+   * use one. On macOS and Windows, workers aren't sandboxed, so the limit isn't enforced. When
+   * using WASM, workers always use one thread. `Pool.capabilities()` reports what workers actually use.
+   *
+   * At most 64.
+   *
+   * Default: `min(4, os.availableParallelism())` where workers can use more than one thread, and
+   * `1` elsewhere (see `Pool.capabilities()`)
+   */
+  maxThreadsPerImage?: number
   /**
    * The number of images a worker process (or WASM instance) processes, one after another, before
    * it's terminated and replaced.
@@ -168,7 +194,7 @@ export interface GifOptions {
 
 /**
  * AVIF output needs libavif 1.x, built with libaom, installed on the system (see
- * `Pool.outputFormats()`). Output is 8-bit. The defaults are sharp's.
+ * `Pool.capabilities()`). Output is 8-bit. The defaults are sharp's.
  */
 export interface AvifOptions {
   /** 1-100. Default: 50. */
@@ -182,7 +208,7 @@ export interface AvifOptions {
 }
 
 /**
- * Why AVIF output isn't supported (see `Pool.outputFormats()`).
+ * Why AVIF output isn't supported (see `Pool.capabilities()`).
  * - `'DISABLED'`: the `disableLibAvif` pool option, or
  *   `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF=1`.
  * - `'UNSUPPORTED_PLATFORM'`: the backend can't load libavif (wasm, or the statically linked musl
@@ -191,7 +217,7 @@ export interface AvifOptions {
  *   looked, like a missing file, or a missing dependency (such as libaom).
  * - `'MISSING_SYMBOL'`, `'UNSUPPORTED_VERSION'`: the library isn't libavif 1.x.
  * - `'NO_AOM_ENCODER'`: libavif wasn't built with libaom. Other AV1 encoders (rav1e and SVT-AV1)
- *   start threads, which the worker's sandbox doesn't allow.
+ *   aren't supported in the worker's sandbox.
  */
 export type AvifUnsupportedReason = `${generated.AvifUnsupportedReason}`
 
@@ -205,7 +231,7 @@ export interface AvifLibrary {
   codecs?: string
 }
 
-/** Which output formats the pool's workers support (`Pool.outputFormats()`). */
+/** Which output formats the pool's workers support (`Pool.capabilities()`). */
 export interface OutputFormats {
   /** Always supported. */
   jpeg: { supported: true }
@@ -215,10 +241,52 @@ export interface OutputFormats {
   webp: { supported: true }
   /** Always supported. */
   gif: { supported: true }
-  /** Needs libavif (see `Pool.outputFormats()`). */
+  /** Needs libavif (see `Pool.capabilities()`). */
   avif:
     | { supported: true; library?: AvifLibrary }
     | { supported: false; reason: AvifUnsupportedReason; message: string }
+}
+
+/**
+ * How the pool's workers are isolated (see `Pool.capabilities()`), besides running each image in a
+ * separate process (or WASM instance):
+ * - `'seccomp'`: Linux worker processes with `seccomp` filters, which only allow I/O on their
+ *   existing file descriptors, memory management, and (if they may use more than one thread)
+ *   starting threads that the fork server approves, so the kernel enforces `maxThreadsPerImage`,
+ *   even for a compromised worker.
+ * - `'wasm'`: WASM instances, which can only call the functions they import.
+ * - `'none'`: nothing else, so `maxThreadsPerImage` isn't enforced. Native workers on macOS and
+ *   Windows, or on Linux if installing the filters failed and
+ *   `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1`.
+ */
+export type Isolation = `${generated.Isolation}`
+
+/**
+ * Why workers can only use one thread to encode an image (see `Pool.capabilities()`).
+ * - `'WASM'`: the WASM backend can't start threads.
+ * - `'NO_FORK_SERVER'`: on Linux, only the fork server can approve workers' threads, and it's
+ *   disabled (the `forkServer` pool option).
+ * - `'UNSUPPORTED_KERNEL'`: the kernel doesn't support `seccomp`'s user notifications (Linux
+ *   before 5.5), or `seccomp` at all (like QEMU's user mode emulation).
+ */
+export type ThreadsUnsupportedReason = `${generated.ThreadsUnsupportedReason}`
+
+/** How the pool's workers are sandboxed (`Pool.capabilities()`). */
+export interface Sandbox {
+  isolation: Isolation
+  /**
+   * How many threads each worker may use to encode an image: the `maxThreadsPerImage` pool option
+   * (or its default), or `1` if workers can't use more.
+   */
+  maxThreadsPerImage: number
+  /** Why workers can only use one thread, if so. Set even if `maxThreadsPerImage` is `1` anyway. */
+  threadsUnsupportedReason?: ThreadsUnsupportedReason
+}
+
+/** What the pool's workers support (`Pool.capabilities()`). */
+export interface Capabilities {
+  outputFormats: OutputFormats
+  sandbox: Sandbox
 }
 
 // make sure any changes to OutputInfo is documented in the repo's README.md
@@ -261,7 +329,7 @@ export interface ToBufferOptions extends MetadataOptions {
  * - `ERR_UNSUPPORTED_INPUT_FORMAT`: the input's format isn't supported, or isn't allowed by
  *   `allowInputFormats()`.
  * - `ERR_UNSUPPORTED_OUTPUT_FORMAT`: the output format isn't supported: AVIF without libavif (see
- *   `Pool.outputFormats()`).
+ *   `Pool.capabilities()`).
  * - `ERR_ANIMATED`: the input is animated, with `animated('reject')`.
  * - `ERR_LIMIT_EXCEEDED`: the image exceeded `limitInputPixels()`, `limitAllocatorMemoryBytes()`, or
  *   `limitOutputBytes()`.
@@ -376,6 +444,13 @@ function toUint8Array(input: Input): Uint8Array {
 /** Same as `DEFAULT_OUTPUT_BYTES` in `crates/core/src/limits.rs`. */
 const DEFAULT_LIMIT_OUTPUT_BYTES = 128 * 1024 * 1024
 const DEFAULT_LIMIT_PROCESS_MEMORY = 768 * 1024 * 1024
+/**
+ * `maxThreadsPerImage`'s default, where workers can use more than one thread. libaom's speedup
+ * flattens out after 4 (about 2.4x on a 4 MP image, and 2.9x with 8).
+ */
+function defaultMaxThreadsPerImage(): number {
+  return Math.min(4, availableParallelism())
+}
 const BACKENDS: readonly BackendName[] = ['native', 'wasm']
 const BACKEND_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND'
 const DISABLE_LIBAVIF_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF'
@@ -393,6 +468,13 @@ export interface InternalRunOptions {
 function createBackend(options: PoolOptions): Backend {
   const maxWorkers =
     optional(options.maxWorkers, (v) => checkInteger('maxWorkers', v, 1)) ?? availableParallelism()
+  const maxThreadsPerImage =
+    optional(options.maxThreadsPerImage, (v) => {
+      if (checkInteger('maxThreadsPerImage', v, 1) > MAX_THREADS_PER_IMAGE) {
+        throw invalid('maxThreadsPerImage', `integer of at most ${MAX_THREADS_PER_IMAGE}`, v)
+      }
+      return v as number
+    }) ?? defaultMaxThreadsPerImage()
   const idleTimeoutMs =
     optional(options.idleTimeoutMs, (v) => checkMs('idleTimeoutMs', v)) ?? 10_000
   const memoryLimit =
@@ -455,6 +537,7 @@ function createBackend(options: PoolOptions): Backend {
       path: libavifPath === undefined ? undefined : resolve(libavifPath),
     },
     maxWorkers,
+    maxThreadsPerImage,
     idleTimeoutMs,
     replaceWorkerAfter: replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1),
     memoryLimit,
@@ -563,8 +646,10 @@ export class Pool {
   }
 
   /**
-   * Which output formats this pool's workers support. JPEG, PNG, WebP, and GIF are always
-   * supported. AVIF needs the system's `libavif` (1.x, built with `libaom`), which the native
+   * What this pool's workers support, from a single query to a worker (waiting if all workers are
+   * busy). Rejects if the worker fails.
+   *
+   * `outputFormats`: JPEG, PNG, WebP, and GIF are always supported. AVIF needs the system's `libavif` (1.x, built with `libaom`), which the native
    * backend's workers load when they start (on unix, in the fork server, before forking). Encoding
    * AVIF without it fails with `ERR_UNSUPPORTED_OUTPUT_FORMAT` and the same `message`. The wasm
    * backend never supports AVIF output.
@@ -582,11 +667,13 @@ export class Pool {
    * - `NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF_HOMEBREW=1`: don't fall back to Homebrew's
    *   `libavif` on macOS.
    *
-   * Each call queries a worker (waiting if all workers are busy) and rejects if the worker fails.
+   * `sandbox`: how the workers are sandboxed, and how many threads each one may use to encode an
+   * image (see the `maxThreadsPerImage` pool option). On Linux, whether workers can use more than
+   * one thread depends on the kernel, which the fork server checks when it starts.
    */
-  async outputFormats(): Promise<OutputFormats> {
-    const { avif } = await this.run(new Uint8Array(), 'capabilities', {})
-    const formats: OutputFormats = {
+  async capabilities(): Promise<Capabilities> {
+    const { avif, sandbox } = await this.run(new Uint8Array(), 'capabilities', {})
+    const outputFormats: OutputFormats = {
       jpeg: { supported: true },
       png: { supported: true },
       webp: { supported: true },
@@ -598,7 +685,15 @@ export class Pool {
           }
         : { supported: false, reason: avif.reason, message: avif.message },
     }
-    return formats satisfies Record<OutputFormat, unknown>
+    const reason = sandbox.threadsUnsupportedReason
+    return {
+      outputFormats: outputFormats satisfies Record<OutputFormat, unknown>,
+      sandbox: {
+        isolation: sandbox.isolation,
+        maxThreadsPerImage: sandbox.maxThreadsPerImage,
+        ...(reason === undefined ? {} : { threadsUnsupportedReason: reason }),
+      },
+    }
   }
 
   /** `close()`. */
@@ -809,7 +904,7 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
 
   /**
    * Encodes AVIF using the system's `libavif`. If `libavif` is unavailable, `toBuffer()` rejects
-   * with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see `Pool.outputFormats()`).
+   * with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see `Pool.capabilities()`).
    */
   avif(this: Pipeline<NoOutputFormat>, options?: AvifOptions): Pipeline<'avif'> {
     this.#output = { format: 'avif', avif: copyOptions(options) }

@@ -60,6 +60,7 @@ pub fn encode(img: DynamicImage, spec: &AvifSpec) -> Result<(Vec<u8>, u8)> {
             Subsampling::Yuv444
         },
         lossless: spec.lossless,
+        max_threads: crate::sandbox::sandbox().max_threads_per_image,
     };
     let data = avif
         .encode(&image, &options)

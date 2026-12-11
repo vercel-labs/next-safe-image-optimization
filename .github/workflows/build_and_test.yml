@@ -280,6 +280,9 @@ jobs:
       # vcpkg builds from source, so cache its binaries per vcpkg revision. libaom isn't a default
       # feature of the port. vcpkg's `bin` directory isn't on the DLL search path (and workers have an
       # empty environment), so the tests load `avif.dll` by its path, which also finds `aom.dll`.
+      # `libyuv[jpeg]`: since libyuv 1989 (microsoft/vcpkg#55436), JPEG is an optional libyuv
+      # feature, but the libavif port's `libavif.pc` still requires `libjpeg`, which fails the
+      # port's pkg-config check without it.
       - id: vcpkg
         if: matrix.avif == 'vcpkg'
         run: |
@@ -295,7 +298,7 @@ jobs:
       - name: Install libavif
         if: matrix.avif == 'vcpkg'
         run: |
-          "$VCPKG_ROOT/vcpkg" install "libavif[aom]:x64-windows"
+          "$VCPKG_ROOT/vcpkg" install "libavif[aom]:x64-windows" "libyuv[jpeg]:x64-windows"
           dll="$VCPKG_ROOT/installed/x64-windows/bin/avif.dll"
           test -f "$dll"
           echo "NEXT_SAFE_IMAGE_OPTIMIZATION_LIBAVIF_PATH=$(cygpath -w "$dll")" >> "$GITHUB_ENV"

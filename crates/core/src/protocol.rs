@@ -186,9 +186,41 @@ pub struct Frame {
     pub data: Vec<u8>,
 }
 
-/// Processes a request and returns the framed response. For transforms, calls `on_decoded` once the
-/// input is decoded (unless decoding fails).
-pub fn handle(request: Vec<u8>, on_decoded: impl FnOnce()) -> Frame {
+/// A request whose options are parsed (by [`parse_request`]), but not its input.
+pub struct ParsedRequest {
+    input: Vec<u8>,
+    options: Result<Request>,
+}
+
+impl ParsedRequest {
+    /// The request's `cpuTimeoutMs`, for the native worker to apply before [`handle`].
+    /// `None` if it's unset, `0` (no limit), or invalid (which [`handle`] reports).
+    pub fn cpu_time_limit_ms(&self) -> Option<u64> {
+        request::cpu_time_limit(self.options.as_ref().ok()?)
+    }
+}
+
+/// Splits a request into its input and options, and parses the options (from the trusted JS
+/// wrapper). Never looks at the (untrusted) input, so the native worker does this before it
+/// installs its seccomp filters, to apply the request's CPU time limit first.
+pub fn parse_request(mut request: Vec<u8>) -> ParsedRequest {
+    let options = match json_range(&request) {
+        Ok(json) => {
+            let options = request::parse(&request[json.clone()]);
+            request.truncate(json.start);
+            options
+        }
+        Err(err) => Err(err),
+    };
+    ParsedRequest {
+        input: request,
+        options,
+    }
+}
+
+/// Processes a request from [`parse_request`] and returns the framed response. For transforms,
+/// calls `on_decoded` once the input is decoded (unless decoding fails).
+pub fn handle(request: ParsedRequest, on_decoded: impl FnOnce()) -> Frame {
     let result = run(request, on_decoded);
     // The next request's input is read before its limit is known.
     set_memory_limit(usize::MAX);
@@ -216,16 +248,18 @@ fn truncate(mut message: String) -> String {
     message
 }
 
-fn run(mut request: Vec<u8>, on_decoded: impl FnOnce()) -> Result<(Response, Vec<u8>)> {
+/// The options JSON's start and end in a request.
+fn json_range(request: &[u8]) -> Result<std::ops::Range<usize>> {
     let invalid = || Error::Internal("invalid request: truncated".into());
     let json_len_start = request.len().checked_sub(4).ok_or_else(invalid)?;
     let json_len = u32::from_le_bytes(request[json_len_start..].try_into().unwrap()) as usize;
     let json_start = json_len_start.checked_sub(json_len).ok_or_else(invalid)?;
-    let request_options = request::parse(&request[json_start..json_len_start])?;
-    request.truncate(json_start);
-    let input = request;
+    Ok(json_start..json_len_start)
+}
 
-    Ok(match request_options {
+fn run(request: ParsedRequest, on_decoded: impl FnOnce()) -> Result<(Response, Vec<u8>)> {
+    let ParsedRequest { input, options } = request;
+    Ok(match options? {
         Request::Transform(options) => {
             let pipeline = request::parse_pipeline(options)?;
             limit_allocator_memory(&pipeline.limits);
@@ -273,11 +307,11 @@ mod tests {
 
     use super::*;
 
-    fn request(input: &[u8], json: &str) -> Vec<u8> {
+    fn request(input: &[u8], json: &str) -> ParsedRequest {
         let mut request = input.to_vec();
         request.extend_from_slice(json.as_bytes());
         request.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        request
+        parse_request(request)
     }
 
     /// Returns the JSON and the data.
@@ -369,8 +403,8 @@ mod tests {
     #[test]
     fn errors() {
         for (request, code) in [
-            (Vec::new(), "ERR_INTERNAL"),
-            (vec![0, 0, 0, 0xFF], "ERR_INTERNAL"),
+            (parse_request(Vec::new()), "ERR_INTERNAL"),
+            (parse_request(vec![0, 0, 0, 0xFF]), "ERR_INTERNAL"),
             (request(b"not an image", "{}"), "ERR_INVALID_OPTIONS"),
             (
                 request(b"not an image", r#"{"metadata":{}}"#),

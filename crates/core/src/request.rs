@@ -113,6 +113,10 @@ pub struct LimitOptions {
     limit_output_bytes: Option<f64>,
     allowed_input_formats: Option<Vec<InputFormat>>,
     animated: Option<Animated>,
+    /// The native worker's CPU time limit in milliseconds (`RLIMIT_CPU`, unix only), applied before
+    /// its first request (see `cpu_time_limit`). 0 removes the limit. Ignored on wasm, Windows, and
+    /// subsequent requests; the JS wrapper only sends it when `replaceWorkerAfter` is 1.
+    cpu_timeout_ms: Option<f64>,
 }
 
 #[typeshare]
@@ -179,6 +183,8 @@ fn limit(name: &str, value: f64) -> Result<u64> {
 pub fn parse_limits(options: Option<LimitOptions>) -> Result<Limits> {
     let mut limits = Limits::default();
     if let Some(options) = options {
+        // Only validated here: the native worker applies it before handling the request.
+        cpu_timeout_ms(&options)?;
         if let Some(pixels) = options.limit_input_pixels {
             limits.input_pixels = limit("limitInputPixels", pixels)?;
         }
@@ -197,6 +203,23 @@ pub fn parse_limits(options: Option<LimitOptions>) -> Result<Limits> {
         limits.animated = options.animated.unwrap_or(limits.animated);
     }
     Ok(limits)
+}
+
+/// `u64::MAX` is no limit.
+fn cpu_timeout_ms(options: &LimitOptions) -> Result<u64> {
+    options
+        .cpu_timeout_ms
+        .map_or(Ok(u64::MAX), |ms| limit("cpuTimeoutMs", ms))
+}
+
+/// The request's CPU time limit in milliseconds, or `None` if unset, disabled (`0`), or invalid.
+pub fn cpu_time_limit(request: &Request) -> Option<u64> {
+    let options = match request {
+        Request::Transform(options) => options.limits.as_ref()?,
+        Request::Metadata(options) => options,
+        Request::Capabilities(_) => return None,
+    };
+    cpu_timeout_ms(options).ok().filter(|&ms| ms != u64::MAX)
 }
 
 fn parse_resize(options: ResizeOptions) -> Result<ResizeSpec> {
@@ -404,6 +427,10 @@ mod tests {
             (
                 r#"{"metadata":{"limitOutputBytes":-1}}"#,
                 "limitOutputBytes must be",
+            ),
+            (
+                r#"{"metadata":{"cpuTimeoutMs":1.5}}"#,
+                "cpuTimeoutMs must be",
             ),
             (
                 r#"{"metadata":{"allowedInputFormats":[]}}"#,

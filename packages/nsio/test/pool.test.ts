@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 import { Pool, defaultPool } from '../dist/index.js'
 import { NativeBackend } from '../dist/native.js'
-import { VERSION } from '../dist/protocol.js'
+import { VERSION, encodeOptions, encodeRequest } from '../dist/protocol.js'
 import type { RequestKind, RunResult } from '../dist/protocol.js'
 import { findWasm } from '../dist/wasm.js'
 import { assertRejectsWithCode, fromRaw, pattern } from './helpers.ts'
@@ -69,6 +69,13 @@ describe('pool', () => {
             .decodeTimeoutMs(ms as never),
         TypeError,
       )
+      assert.throws(
+        () =>
+          defaultPool()
+            .prepare(Buffer.alloc(1))
+            .cpuTimeoutMs(ms as never),
+        TypeError,
+      )
     }
   })
 
@@ -89,33 +96,51 @@ describe('pool', () => {
   })
 
   test('default timeouts', async () => {
-    const pool = new Pool()
     let received: object | undefined
-    ;(pool as unknown as InternalPool).run = (_input, _kind, _options, runOptions) => {
-      const { timeoutMs, decodeTimeoutMs } = runOptions
-      received = { timeoutMs, decodeTimeoutMs }
-      return Promise.resolve({ width: 1, height: 1, orientation: 1 })
+    const pool = (replaceWorkerAfter: number) => {
+      const pool = new Pool({ replaceWorkerAfter })
+      ;(pool as unknown as InternalPool).run = (_input, _kind, options, runOptions) => {
+        const { timeoutMs, decodeTimeoutMs } = runOptions
+        const { cpuTimeoutMs } = options as { cpuTimeoutMs?: number }
+        received = { timeoutMs, decodeTimeoutMs, cpuTimeoutMs }
+        return Promise.resolve({ width: 1, height: 1, orientation: 1 })
+      }
+      return pool
     }
+    const once = pool(1)
     const timeouts = async (
       configure: (pipeline: ReturnType<Pool['prepare']>) => unknown = () => {},
+      from = once,
     ) => {
-      const pipeline = pool.prepare(new Uint8Array(1))
+      const pipeline = from.prepare(new Uint8Array(1))
       configure(pipeline)
       await pipeline.metadata()
       return received
     }
-    const expected = (timeoutMs?: number, decodeTimeoutMs?: number) => ({
-      timeoutMs,
-      decodeTimeoutMs,
-    })
-    assert.deepEqual(await timeouts(), expected(7000, 3500))
-    assert.deepEqual(await timeouts((p) => p.timeoutMs(1000)), expected(1000, 500))
-    assert.deepEqual(await timeouts((p) => p.timeoutMs(0)), expected(undefined, undefined))
-    assert.deepEqual(await timeouts((p) => p.decodeTimeoutMs(0)), expected(7000, undefined))
+    const expected = (
+      timeoutMs: number | undefined,
+      decodeTimeoutMs: number | undefined,
+      cpuTimeoutMs: number | undefined,
+    ) => ({ timeoutMs, decodeTimeoutMs, cpuTimeoutMs })
+    assert.deepEqual(await timeouts(), expected(7000, 3500, 7000))
+    assert.deepEqual(await timeouts((p) => p.timeoutMs(1000)), expected(1000, 500, 1000))
+    assert.deepEqual(await timeouts((p) => p.timeoutMs(0)), expected(undefined, undefined, 0))
+    assert.deepEqual(await timeouts((p) => p.decodeTimeoutMs(0)), expected(7000, undefined, 7000))
     assert.deepEqual(
       await timeouts((p) => p.timeoutMs(0).decodeTimeoutMs(100)),
-      expected(undefined, 100),
+      expected(undefined, 100, 0),
     )
+    assert.deepEqual(await timeouts((p) => p.cpuTimeoutMs(0)), expected(7000, 3500, 0))
+    // Rounded up, since the worker only accepts integers.
+    assert.deepEqual(await timeouts((p) => p.cpuTimeoutMs(1000.5)), expected(7000, 3500, 1001))
+    assert.deepEqual(await timeouts((p) => p.cpuTimeoutMs(Infinity)), expected(7000, 3500, 0))
+    // Only workers that process one image get a CPU time limit.
+    for (const replaceWorkerAfter of [0, 2]) {
+      assert.deepEqual(
+        await timeouts((p) => p.cpuTimeoutMs(1000), pool(replaceWorkerAfter)),
+        expected(7000, 3500, undefined),
+      )
+    }
   })
 
   test('very long timeouts never expire', async () => {
@@ -234,6 +259,45 @@ describe('pool', () => {
     assert.equal(info.width, 8)
     assert.equal((await pool.prepare(input).decodeTimeoutMs(60_000).metadata()).width, 2000)
   })
+
+  // `RLIMIT_CPU`, which only native workers on unix use.
+  // Under QEMU, `RLIMIT_CPU` counts the emulator's own CPU time, so a request that should fit in
+  // the limit might not.
+  const enforcesCpuTime =
+    backend === 'native' &&
+    (process.platform === 'linux' || process.platform === 'darwin') &&
+    process.env.NSIO_TEST_QEMU !== '1'
+  test(
+    'cpuTimeoutMs is enforced, and the worker is replaced',
+    { skip: !enforcesCpuTime },
+    async () => {
+      // Lossless WebP at the highest effort is slow on noise (about 4s of CPU time for a release
+      // build on arm64), well over the 1s rounded-up limit.
+      const input = await fromRaw(noise(3000, 3000)).png({ compressionLevel: 0 }).toBuffer()
+      const small = await fromRaw(pattern(64, 64)).png().toBuffer()
+      for (const forkServer of [true, false]) {
+        const pool = new Pool({ maxWorkers: 1, replaceWorkerAfter: 1, forkServer })
+        await assert.rejects(
+          pool
+            .prepare(input)
+            .timeoutMs(60_000)
+            .cpuTimeoutMs(1)
+            .webp({ lossless: true, effort: 6 })
+            .toBuffer(),
+          // Killed by the OS (`SIGKILL` on Linux), which looks like any other crash.
+          { code: 'ERR_WORKER_CRASHED' },
+        )
+        const { info } = await pool
+          .prepare(small)
+          .cpuTimeoutMs(1)
+          .resize({ width: 8 })
+          .png()
+          .toBuffer({ resolveWithObject: true })
+        assert.equal(info.width, 8)
+        await pool.close()
+      }
+    },
+  )
 
   test('idle workers keep neither themselves nor the process alive', () => {
     const script = `
@@ -593,6 +657,50 @@ describe('fork server', { skip: backend !== 'native' || process.platform === 'wi
     assert.ok(added.every(({ args }) => !args.includes('--fork-server')))
   })
 })
+
+describe(
+  'worker sandbox',
+  {
+    // QEMU's user mode emulation (CI's riscv64 tests) doesn't support seccomp.
+    skip:
+      backend !== 'native' || process.platform !== 'linux' || process.env.NSIO_TEST_QEMU === '1',
+  },
+  () => {
+    // The worker installs its seccomp filters after reading its first request, so that it can apply
+    // the request's CPU time limit first.
+    test('the CPU time limit and seccomp are on while the worker handles a request', async () => {
+      const input = await fromRaw(noise(3000, 3000)).png({ compressionLevel: 0 }).toBuffer()
+      const child = spawn(
+        process.env.NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH!,
+        [VERSION, String(process.pid), '0'],
+        { stdio: ['pipe', 'pipe', 'inherit'] },
+      )
+      try {
+        const options = encodeOptions({
+          transform: {
+            limits: { cpuTimeoutMs: 60_000 },
+            format: 'webp',
+            webp: { lossless: true, effort: 6 },
+          },
+        })
+        child.stdin.write(encodeRequest(input, options))
+        // An empty frame once the input is decoded, and then several seconds of encoding.
+        await new Promise<void>((resolve, reject) => {
+          child.stdout.once('data', () => resolve())
+          child.once('exit', (code, signal) => reject(new Error(`exited with ${code ?? signal}`)))
+        })
+        const status = readFileSync(`/proc/${child.pid}/status`, 'utf8')
+        assert.match(status, /^Seccomp:\s+2$/m)
+        const limits = readFileSync(`/proc/${child.pid}/limits`, 'utf8')
+        const [, soft, hard] = limits.match(/^Max cpu time\s+(\d+)\s+(\d+)\s+seconds/m)!
+        assert.equal(soft, '60', limits)
+        assert.equal(hard, soft)
+      } finally {
+        child.kill('SIGKILL')
+      }
+    })
+  },
+)
 
 // The native backend's handling of misbehaving workers, with shell scripts standing in for the
 // worker binary (or the fork server, which they fail to start).

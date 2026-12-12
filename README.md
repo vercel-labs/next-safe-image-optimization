@@ -205,6 +205,20 @@ When used with `.metadata()`, this applies to the entire request, and behaves th
 
 Default: Half of [`.timeoutMs()`](#timeoutmsms). `0` disables this limit (not recommended).
 
+### `.cpuTimeoutMs(ms)`
+
+Limits the CPU time of processing in milliseconds across all threads, enforced by the operating system.
+
+If the limit is exceeded, the request will be rejected with `ERR_WORKER_CRASHED`, because the pool can't tell this apart from other ways a worker can be killed (like the OOM killer).
+
+This API uses milliseconds for consistency with other timeout APIs, but due to operating system limitations, the value is rounded up to whole seconds.
+
+This limit is only enforced on Linux and macOS (without WASM) when [`replaceWorkerAfter`](#worker-pools) is `1`. It is ignored on other platforms or if worker reuse is enabled.
+
+Default: [`.timeoutMs()`](#timeoutmsms). With the default, an image that uses a full CPU core until it times out may be rejected with either `ERR_TIMEOUT` or `ERR_WORKER_CRASHED`, depending on which limit is reached first.
+
+Default: [`.timeoutMs()`](#timeoutmsms). `0` disables this limit (not recommended).
+
 ### Cancellation
 
 `.toBuffer({ signal })` and `.metadata({ signal })` accept an `AbortSignal`.
@@ -240,6 +254,9 @@ const pool = new Pool({
    *
    * Increasing this limit can improve performance on platforms where spawning a new process is
    * expensive.
+   *
+   * Any value other than `1` disables `cpuTimeoutMs()`. `timeoutMs()` and `decodeTimeoutMs()` are
+   * unaffected.
    */
   replaceWorkerAfter: process.platform === 'win32' ? 64 : 1,
   /**
@@ -363,7 +380,7 @@ There are a couple of cases where `SafeImageOptimizationError` is not used:
 - **`ERR_ENCODE_FAILED`**: The output image could not be encoded.
 - **`ERR_TIMEOUT`**: Processing exceeded `.timeoutMs()`, or decoding exceeded `.decodeTimeoutMs()`.
 - **`ERR_OUT_OF_MEMORY`**: The worker ran out of memory, either because it exceeded the pool's `limitProcessMemoryBytes` or because the system ran out of memory. If the operating system's OOM killer terminates the worker process, you may see an `ERR_WORKER_CRASHED` instead.
-- **`ERR_WORKER_CRASHED`**: The worker crashed unexpectedly or sent a malformed response.
+- **`ERR_WORKER_CRASHED`**: The worker crashed unexpectedly, was killed (including by the OS for exceeding `.cpuTimeoutMs()`), or sent a malformed response.
 - **`ERR_WORKER_SPAWN`**: A worker process or WebAssembly worker thread could not be started (for example, a missing binary, version mismatch, or Linux `seccomp` sandbox failure).
 - **`ERR_BACKEND_UNAVAILABLE`**: Thrown by `new Pool()` (and `defaultPool()`) when there is no native worker binary for the current platform and `@next/safe-image-optimization-wasm32` is not installed (or its version doesn't match).
 - **`ERR_POOL_CLOSED`**: The pool was closed with `.close()` before the request was submitted, or stopped with `.destroy()` while the request was queued or running.

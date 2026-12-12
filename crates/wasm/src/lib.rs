@@ -62,7 +62,7 @@ pub unsafe extern "C" fn nsio_handle(ptr: *mut u8, len: usize) -> *const u32 {
 
     // SAFETY: `nsio_alloc` allocated a `Vec` with capacity `len`, and JS initialized it.
     let request = unsafe { Vec::from_raw_parts(ptr, len, len) };
-    let response = protocol::handle(request, decoded);
+    let response = protocol::handle(protocol::parse_request(request), decoded);
     let parts = [
         response.head.as_ptr() as u32,
         response.head.len() as u32,

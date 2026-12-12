@@ -21,12 +21,14 @@ On any other platform or architecture where Node.js runs, the pool automatically
 
 Per-image limits (`limitInputPixels`, `limitAllocatorMemoryBytes`, `limitOutputBytes`, and `timeoutMs`) and worker process isolation work on every platform. Some additional OS-level features vary by platform:
 
-| Platform                          | System call sandbox (`seccomp`) | Hard worker memory limit (`limitProcessMemoryBytes`) | Fast worker startup (`forkServer`) |
-| --------------------------------- | ------------------------------- | ---------------------------------------------------- | ---------------------------------- |
-| Linux (`x64`, `arm64`, `riscv64`) | Yes                             | Yes (`RLIMIT_DATA`)                                  | Yes                                |
-| macOS (`arm64`, `x64`)            | No                              | No                                                   | Yes                                |
-| Windows (`x64`, `arm64`)          | No                              | No                                                   | No (spawns each worker)            |
-| WebAssembly (all OSes)            | WebAssembly sandbox             | Yes (WebAssembly memory maximum)                     | N/A (worker threads)               |
+| Platform                          | System call sandbox (`seccomp`) | Hard worker memory limit (`limitProcessMemoryBytes`) | CPU time limit (`cpuTimeoutMs`) | Fast worker startup (`forkServer`) |
+| --------------------------------- | ------------------------------- | ---------------------------------------------------- | ------------------------------- | ---------------------------------- |
+| Linux (`x64`, `arm64`, `riscv64`) | Yes                             | Yes (`RLIMIT_DATA`)                                  | Yes (`RLIMIT_CPU`)              | Yes                                |
+| macOS (`arm64`, `x64`)            | No                              | No                                                   | Yes (`RLIMIT_CPU`)              | Yes                                |
+| Windows (`x64`, `arm64`)          | No                              | No                                                   | No                              | No (spawns each worker)            |
+| WebAssembly (all OSes)            | WebAssembly sandbox             | Yes (WebAssembly memory maximum)                     | No                              | N/A (worker threads)               |
+
+The CPU time limit is only enforced when the pool's `replaceWorkerAfter` is 1 (the default, except on Windows).
 
 See [Safety model](safety.md) for details on how these features work.
 

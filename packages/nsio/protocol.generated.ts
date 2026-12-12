@@ -106,6 +106,12 @@ export interface LimitOptions {
 	limitOutputBytes?: number;
 	allowedInputFormats?: `${InputFormat}`[];
 	animated?: `${Animated}`;
+	/**
+	 * The native worker's CPU time limit in milliseconds (`RLIMIT_CPU`, unix only), applied before
+	 * its first request (see `cpu_time_limit`). 0 removes the limit. Ignored on wasm, Windows, and
+	 * subsequent requests; the JS wrapper only sends it when `replaceWorkerAfter` is 1.
+	 */
+	cpuTimeoutMs?: number;
 }
 
 export interface MetadataResponse {

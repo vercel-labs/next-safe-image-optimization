@@ -58,6 +58,9 @@ export interface PoolOptions {
    * Increasing this limit can improve performance on platforms where spawning a new process is
    * expensive.
    *
+   * Any value other than `1` disables `cpuTimeoutMs()`. `timeoutMs()` and `decodeTimeoutMs()` are
+   * unaffected.
+   *
    * Default: 64 on Windows (without WASM), and 1 everywhere else
    */
   replaceWorkerAfter?: number
@@ -271,7 +274,8 @@ export interface ToBufferOptions extends MetadataOptions {
  *   `decodeTimeoutMs()`.
  * - `ERR_OUT_OF_MEMORY`: the worker ran out of memory, either because it exceeded the pool's
  *   `limitProcessMemoryBytes`, or because the system did.
- * - `ERR_WORKER_CRASHED`: the worker crashed, or sent an invalid response.
+ * - `ERR_WORKER_CRASHED`: the worker crashed, was killed (including for exceeding `cpuTimeoutMs()`),
+ *   or sent an invalid response.
  * - `ERR_WORKER_SPAWN`: the worker couldn't be started.
  * - `ERR_BACKEND_UNAVAILABLE`: thrown by `new Pool()` (and `defaultPool()`) if there's no native
  *   worker binary for this platform and `@next/safe-image-optimization-wasm32` isn't installed (or
@@ -294,8 +298,8 @@ export type ErrorCode =
 /**
  * Errors from processing an image (see `ErrorCode`). Invalid options are `TypeError`s instead. Most
  * are only validated by the worker, so `toBuffer()` or `metadata()` rejects with them. The input,
- * the pool and its options, `timeoutMs()`, `decodeTimeoutMs()`, `limitOutputBytes()`, and
- * `rotate()` without an angle throw immediately.
+ * the pool and its options, `timeoutMs()`, `decodeTimeoutMs()`, `cpuTimeoutMs()`,
+ * `limitOutputBytes()`, and `rotate()` without an angle throw immediately.
  */
 export class SafeImageOptimizationError extends Error {
   readonly code: ErrorCode
@@ -320,7 +324,7 @@ function checkInteger(name: string, value: unknown, min: number): number {
   return value
 }
 
-/** Any number, not just integers: these are only used by JS timers. */
+/** Any number of at least 0 (not just integers): JS timers accept floats, and `cpuTimeoutMs` rounds up. */
 function checkMs(name: string, value: unknown): number {
   if (typeof value !== 'number' || !(value >= 0)) {
     throw invalid(name, 'number of at least 0', value)
@@ -392,7 +396,8 @@ export interface InternalRunOptions {
   signal?: AbortSignal
 }
 
-function createBackend(options: PoolOptions): Backend {
+/** Also returns the resolved `replaceWorkerAfter` (including the backend's default). */
+function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerAfter: number } {
   const maxWorkers =
     optional(options.maxWorkers, (v) => checkInteger('maxWorkers', v, 1)) ?? availableParallelism()
   const idleTimeoutMs =
@@ -429,13 +434,17 @@ function createBackend(options: PoolOptions): Backend {
           `${WASM_PACKAGE}@${VERSION} to use the wasm backend.`,
       )
     }
-    return new WasmBackend({
-      wasmPath: found.path,
-      maxWorkers,
-      idleTimeoutMs,
-      replaceWorkerAfter: replaceWorkerAfter ?? 1,
-      memoryLimit,
-    })
+    const wasmReplaceWorkerAfter = replaceWorkerAfter ?? 1
+    return {
+      backend: new WasmBackend({
+        wasmPath: found.path,
+        maxWorkers,
+        idleTimeoutMs,
+        replaceWorkerAfter: wasmReplaceWorkerAfter,
+        memoryLimit,
+      }),
+      replaceWorkerAfter: wasmReplaceWorkerAfter,
+    }
   }
   if (backend === 'wasm') {
     return wasm('')
@@ -449,7 +458,8 @@ function createBackend(options: PoolOptions): Backend {
     return wasm(`${noNative} `)
   }
   const libavifPath = process.env[LIBAVIF_PATH_VARIABLE] || undefined
-  return new NativeBackend({
+  const nativeReplaceWorkerAfter = replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1)
+  const native = new NativeBackend({
     workerPath: worker.path,
     libavif: {
       disabled: disableLibAvif || process.env[DISABLE_LIBAVIF_VARIABLE] === '1',
@@ -458,12 +468,13 @@ function createBackend(options: PoolOptions): Backend {
     },
     maxWorkers,
     idleTimeoutMs,
-    replaceWorkerAfter: replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1),
+    replaceWorkerAfter: nativeReplaceWorkerAfter,
     memoryLimit,
     forkServer,
     // Local builds show the worker's stderr. Installed ones discard it (rav1d logs errors there).
     inheritStderr: worker.local,
   })
+  return { backend: native, replaceWorkerAfter: nativeReplaceWorkerAfter }
 }
 
 /**
@@ -489,10 +500,17 @@ export class Pool {
   readonly backend: BackendName
   #backend: Backend
   #closed = false
+  /**
+   * @internal Whether to send `cpuTimeoutMs()` to workers. `RLIMIT_CPU` counts a worker's total CPU
+   * time, so only for workers that process a single image.
+   */
+  readonly limitsCpuTime: boolean
 
   constructor(options: PoolOptions = {}) {
-    this.#backend = createBackend(options)
-    this.backend = this.#backend.name
+    const { backend, replaceWorkerAfter } = createBackend(options)
+    this.#backend = backend
+    this.backend = backend.name
+    this.limitsCpuTime = replaceWorkerAfter === 1
   }
 
   /** Creates a pipeline that processes `input` with this pool's workers. */
@@ -649,6 +667,8 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   #timeoutMs = DEFAULT_TIMEOUT_MS
   /** 0 is no limit, and `undefined` is half of `#timeoutMs`. */
   #decodeTimeoutMs: number | undefined
+  /** 0 is no limit, and `undefined` is `#timeoutMs`. */
+  #cpuTimeoutMs: number | undefined
   #autoOrient = false
   #rotate: unknown
   #resize: ResizeOptions | undefined
@@ -752,6 +772,38 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   }
 
   /**
+   * Limits the CPU time that processing may use, in milliseconds. Unlike `timeoutMs()`, which is a
+   * timer in this process, the OS enforces this one, using the worker's [`RLIMIT_CPU`], so it still
+   * applies when the event loop is blocked, and doesn't count time that the worker spent waiting for
+   * a CPU on a busy machine. When it runs out, the OS kills the worker, and the request rejects with
+   * `ERR_WORKER_CRASHED` (not `ERR_TIMEOUT`: the pool can't tell this apart from other ways a worker
+   * can be killed, like the OOM killer).
+   *
+   * `RLIMIT_CPU` counts a worker's total CPU time in whole seconds, so the limit is rounded up to
+   * whole seconds (allowing up to a second more) and is only enforced when the pool's
+   * `replaceWorkerAfter` is 1 (the default, except on Windows). Only supported by native workers on
+   * Linux and macOS. 0 means no limit.
+   *
+   * Default: `timeoutMs()` (no limit if `timeoutMs()` is 0).
+   *
+   * [`RLIMIT_CPU`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-RLIMIT_005fCPU
+   */
+  cpuTimeoutMs(ms: number): this {
+    this.#cpuTimeoutMs = checkMs('cpuTimeoutMs', ms)
+    return this
+  }
+
+  /** `#limits`, with the CPU time limit if the pool's workers can enforce it. */
+  #requestLimits(): Unchecked<LimitOptions> {
+    if (!this.#pool.limitsCpuTime) {
+      return this.#limits
+    }
+    // The worker only accepts integers. Beyond `MAX_SAFE_INTEGER` (like `Infinity`) is no limit.
+    const ms = Math.ceil(this.#cpuTimeoutMs ?? this.#timeoutMs)
+    return { ...this.#limits, cpuTimeoutMs: Number.isSafeInteger(ms) ? ms : 0 }
+  }
+
+  /**
    * Rotates and flips the image using its EXIF orientation, which is then stripped (like all
    * metadata). Runs before `rotate()` and `resize()`, regardless of call order.
    */
@@ -839,7 +891,7 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   ): Promise<Buffer | { data: Buffer; info: OutputInfo }> {
     const { resolveWithObject, signal } = copyOptions(options)
     const transform: Unchecked<TransformOptions> = {
-      limits: this.#limits,
+      limits: this.#requestLimits(),
       autoOrient: this.#autoOrient,
       rotate: this.#rotate,
       resize: this.#resize,
@@ -851,12 +903,12 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
 
   /**
    * Reads the image header without decoding pixels. Only the limits apply (`limitInputPixels()`,
-   * `limitAllocatorMemoryBytes()`, `allowInputFormats()`, `animated()`, `timeoutMs()`, and
-   * `decodeTimeoutMs()`), and other operations are ignored.
+   * `limitAllocatorMemoryBytes()`, `allowInputFormats()`, `animated()`, `timeoutMs()`,
+   * `decodeTimeoutMs()`, and `cpuTimeoutMs()`), and other operations are ignored.
    */
   async metadata(options: MetadataOptions = {}): Promise<Metadata> {
     const { signal } = copyOptions(options)
-    const metadata = await this.#run('metadata', this.#limits, signal)
+    const metadata = await this.#run('metadata', this.#requestLimits(), signal)
     const swap = metadata.orientation >= 5
     return {
       format: metadata.format,

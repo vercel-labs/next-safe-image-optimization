@@ -17,6 +17,11 @@
 //! exits, even mid-request, and it only notices stdin closing between requests. `PR_SET_PDEATHSIG`
 //! isn't cross-platform, so on macOS and Windows a reader thread instead watches for stdin closing
 //! and exits the process as soon as it does, even mid-request (see `requests`).
+//!
+//! The seccomp filters (Linux) are installed after reading the first request, but before handling
+//! it, so that the worker can first apply the request's CPU time limit (`cpu_limit.rs`), since the
+//! filters block `setrlimit`. Reading only copies bytes into a buffer: nothing parses the input
+//! until the filters are on, and the options JSON comes from the trusted JS wrapper.
 
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
@@ -29,6 +34,8 @@ use nsio_core::protocol::{
     self, DECODED_FRAME, EXIT_INVALID_FRAME, EXIT_SANDBOX_FAILED, EXIT_VERSION_MISMATCH,
 };
 use nsio_core::{AvifSource, exit_immediately};
+#[cfg(unix)]
+use nsio_worker::cpu_limit;
 #[cfg(target_os = "linux")]
 use nsio_worker::linux_sandbox;
 
@@ -132,19 +139,36 @@ fn main() {
 
     let mut output = take_stdout();
 
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
-        )
-    ))]
-    if linux_sandbox::enable(&filters).is_err() && !ignore_seccomp_failures {
-        exit_immediately(EXIT_SANDBOX_FAILED);
-    }
+    // Run once before handling the first request (see the module doc). The JS wrapper only sends a
+    // CPU time limit when `replaceWorkerAfter` is 1, so later requests never have one.
+    let mut sandbox = Some(move |request: &protocol::ParsedRequest| {
+        #[cfg(unix)]
+        if let Some(ms) = request.cpu_time_limit_ms()
+            && cpu_limit::limit_cpu_time(ms).is_err()
+        {
+            exit_immediately(EXIT_SANDBOX_FAILED);
+        }
+        #[cfg(not(unix))]
+        let _ = request;
+
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        ))]
+        if linux_sandbox::enable(&filters).is_err() && !ignore_seccomp_failures {
+            exit_immediately(EXIT_SANDBOX_FAILED);
+        }
+    });
 
     for request in requests() {
+        let request = protocol::parse_request(request);
+        if let Some(sandbox) = sandbox.take() {
+            sandbox(&request);
+        }
         let response = protocol::handle(request, || send(&mut output, &[&DECODED_FRAME]));
         send(&mut output, &[&response.head, &response.data]);
     }

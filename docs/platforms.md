@@ -21,12 +21,14 @@ On any other platform or architecture where Node.js runs, the pool automatically
 
 All limits (`limitInputPixels`, `limitOutputBytes`, `timeoutMs`, `decodeTimeoutMs`, and the pool's `limitMemoryBytes`) work on every platform, but isolation, memory enforcement, and worker startup vary by platform:
 
-| Platform                          | System call sandbox  | Memory enforcement (`limitMemoryBytes`)    | Fast worker startup (`forkServer`) |
-| --------------------------------- | -------------------- | ------------------------------------------ | ---------------------------------- |
-| Linux (`x64`, `arm64`, `riscv64`) | Yes, using `seccomp` | OS (`RLIMIT_DATA`)                         | Yes                                |
-| macOS (`arm64`, `x64`)            | No                   | Worker allocator (estimated for `libavif`) | Yes                                |
-| Windows (`x64`, `arm64`)          | No                   | Worker allocator (estimated for `libavif`) | No (spawns each worker)            |
-| WebAssembly (all OSes)            | Yes, using WASM      | WebAssembly runtime (memory maximum)       | N/A (worker threads)               |
+| Platform                          | System call sandbox  | Memory enforcement (`limitMemoryBytes`)    | CPU time limit (`cpuTimeoutMs`) | Fast worker startup (`forkServer`) |
+| --------------------------------- | -------------------- | ------------------------------------------ | ------------------------------- | ---------------------------------- |
+| Linux (`x64`, `arm64`, `riscv64`) | Yes, using `seccomp` | OS (`RLIMIT_DATA`)                         | Yes (`RLIMIT_CPU`)              | Yes                                |
+| macOS (`arm64`, `x64`)            | No                   | Worker allocator (estimated for `libavif`) | Yes (`RLIMIT_CPU`)              | Yes                                |
+| Windows (`x64`, `arm64`)          | No                   | Worker allocator (estimated for `libavif`) | No                              | No (spawns each worker)            |
+| WebAssembly (all OSes)            | Yes, using WASM      | WebAssembly runtime (memory maximum)       | No                              | N/A (worker threads)               |
+
+The CPU time limit is only enforced when the pool's `replaceWorkerAfter` is 1 (the default, except on Windows).
 
 See [Safety model](safety.md) for details on how these features work.
 

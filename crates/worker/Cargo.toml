@@ -18,6 +18,11 @@ harness = false
 # See nsio-core's.
 force-count-allocations = ["nsio-core/force-count-allocations"]
 
+[[test]]
+name = "cpu_limit"
+# Like `linux_sandbox`, it runs itself in a child process, which the limit stops.
+harness = false
+
 [dependencies]
 nsio-core = { path = "../core" }
 

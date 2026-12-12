@@ -208,11 +208,12 @@ mod native {
             }
 
             if gray {
+                // `avifPlanesFlag` is signed on MSVC, but the argument is a `uint32_t`.
                 let planes = if image.layout.has_alpha() {
                     sys::AVIF_PLANES_YUV | sys::AVIF_PLANES_A
                 } else {
                     sys::AVIF_PLANES_YUV
-                };
+                } as sys::avifPlanesFlags;
                 // SAFETY: a valid image.
                 result(lib, "allocating planes", unsafe {
                     lib.avifImageAllocatePlanes(avif_image.0, planes)

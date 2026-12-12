@@ -137,9 +137,10 @@ fn check(name: String, library: Library) -> Result<Avif, LoadError> {
     .to_string_lossy()
     .into_owned();
 
+    // `avifCodecFlag` is signed on MSVC, but the argument is a `uint32_t`.
+    let can_encode = sys::AVIF_CODEC_FLAG_CAN_ENCODE as sys::avifCodecFlags;
     // SAFETY: just a lookup, which returns a static string or null.
-    let aom =
-        unsafe { lib.avifCodecName(sys::AVIF_CODEC_CHOICE_AOM, sys::AVIF_CODEC_FLAG_CAN_ENCODE) };
+    let aom = unsafe { lib.avifCodecName(sys::AVIF_CODEC_CHOICE_AOM, can_encode) };
     if aom.is_null() {
         return Err(LoadError::new(
             LoadErrorReason::NoAomEncoder,

@@ -23,7 +23,7 @@
     "format:js": "oxfmt --check",
     "format:js:fix": "oxfmt",
     "generate:typeshare": "typeshare crates/core --lang=typescript --output-file=packages/nsio/protocol.generated.ts",
-    "generate:libavif-sys": "node scripts/generate-libavif-sys.mjs",
+    "update:libavif-header": "node scripts/update-libavif-header.mjs",
     "set-version": "node scripts/set-version.mjs"
   },
   "devDependencies": {

@@ -2,9 +2,14 @@
 name = "nsio-libavif-sys"
 version.workspace = true
 edition.workspace = true
-# The bindings are generated from libavif's header (see LICENSE).
+# libavif's header, which the bindings are generated from (see LICENSE).
 license = "BSD-2-Clause"
 publish.workspace = true
+
+# `runtime` loads libclang when the build script runs (instead of linking it), and `prettyplease`
+# formats the generated bindings.
+[build-dependencies]
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime", "prettyplease"] }
 
 # Only where there's a dynamic loader (see `lib.rs`).
 [target.'cfg(any(unix, windows))'.dependencies]

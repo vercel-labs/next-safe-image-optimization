@@ -3,8 +3,9 @@
   // Tasks only see the variables listed here, and turbo's defaults (PATH, HOME, TMP, GITHUB_*, ...).
   // Anything else (like a RUSTFLAGS in someone's shell) is ignored, so builds are reproducible.
   "envMode": "strict",
-  // Where cargo and rustup are installed, if not in the default location. CI sets CARGO_TERM_COLOR.
-  "globalPassThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "CARGO_TERM_COLOR"],
+  // Where cargo, rustup, and libclang (for crates/libavif-sys's bindgen) are installed, if not in the
+  // default location. CI sets CARGO_TERM_COLOR.
+  "globalPassThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "LIBCLANG_PATH", "CARGO_TERM_COLOR"],
   "futureFlags": {
     // Each crate is a package, and the workspace is `nsio-cargo` (`[workspace.metadata]` in
     // Cargo.toml), with built-in `build`, `test`, `check`, `lint`, and `format` tasks. Even tasks

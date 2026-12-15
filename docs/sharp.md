@@ -36,7 +36,7 @@ Because of these different goals, `@next/safe-image-optimization` is not a drop-
 - **SVG input:** SVG is rejected unless allowed explicitly with `allowInputFormats()`, because the pixel limit doesn't apply to raster images embedded in an SVG. SVGs are rendered with `resvg` instead of `librsvg`. Text elements are not rendered (no fonts are bundled; Next.js Open Graph images convert text to paths with Satori), `<image>` elements only load `data:` URLs, and compressed `.svgz` files are not supported.
 - **TIFF input:** YCbCr TIFFs (which includes most JPEG-compressed TIFFs) are not supported.
 - **JPEG output:** Encodes baseline JPEGs with the pure-Rust `jpeg-encoder` crate by default, which produces somewhat larger files than sharp. Passing `mozjpeg: true` uses mozjpeg with the same preset as sharp (including progressive encoding), though it is compiled without assembly optimizations and is slower than in sharp. Individual options like `progressive`, `chromaSubsampling` (always 4:2:0), `optimiseCoding` (always enabled), and `quantisationTable` are not configurable.
-- **PNG output:** Always produces lossless truecolor PNGs. Palette quantization (`palette` / `quality`) is not supported, and `adaptiveFiltering` defaults to `true` (sharp defaults to `false`).
+- **PNG output:** Setting `quality` or `effort` quantizes to an 8-bit palette with libimagequant, like sharp, with sharp's default `dither` (1). There's no `palette`, `colours`, or `dither`. `adaptiveFiltering` defaults to `true` for truecolor output (sharp defaults to `false`), and `false` for palette output, like sharp.
 
 ## Performance
 

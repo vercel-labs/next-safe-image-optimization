@@ -46,6 +46,14 @@ function componentNotices(target) {
       license: 'MIT',
       file: 'rust.txt',
     },
+    // Compiled from vendor/libimagequant by crates/libimagequant-sys, which is private, so
+    // cargo-about ignores it. COPYRIGHT also has Jef Poskanzer's notice, which pam.c, pam.h,
+    // mediancut.c, and libimagequant.c also carry.
+    {
+      title: 'libimagequant, in nsio-libimagequant-sys (https://github.com/lovell/libimagequant)',
+      license: 'BSD-2-Clause',
+      path: join(root, 'vendor', 'libimagequant', 'COPYRIGHT'),
+    },
   ]
   if (!target.startsWith('wasm32-')) {
     // crates/libavif-sys is generated from libavif's header, but it's private, so cargo-about

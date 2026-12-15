@@ -7,7 +7,9 @@ use serde::Deserialize;
 use typeshare_annotation::typeshare;
 
 use crate::decode::InputFormat;
-use crate::encode::{AvifSpec, GifSpec, JpegSpec, OutputFormat, OutputSpec, PngSpec, WebpSpec};
+use crate::encode::{
+    AvifSpec, GifSpec, JpegSpec, OutputFormat, OutputSpec, PaletteSpec, PngSpec, WebpSpec,
+};
 use crate::error::{Error, Result};
 use crate::limits::{Animated, Limits};
 use crate::ops::{self, ResizeSpec};
@@ -63,6 +65,8 @@ struct JpegOptions {
 struct PngOptions {
     compression_level: Option<f64>,
     adaptive_filtering: Option<bool>,
+    quality: Option<f64>,
+    effort: Option<f64>,
 }
 
 #[typeshare]
@@ -262,7 +266,18 @@ fn parse_output(options: &mut TransformOptions) -> Result<OutputSpec> {
                 if let Some(level) = o.compression_level {
                     spec.compression_level = int("png.compressionLevel", level, 0.0, 9.0)? as u8;
                 }
-                spec.adaptive_filtering = o.adaptive_filtering.unwrap_or(spec.adaptive_filtering);
+                // Like sharp, either one quantizes to a palette.
+                if o.quality.is_some() || o.effort.is_some() {
+                    let mut palette = PaletteSpec::default();
+                    if let Some(q) = o.quality {
+                        palette.quality = int("png.quality", q, 0.0, 100.0)? as u8;
+                    }
+                    if let Some(e) = o.effort {
+                        palette.effort = int("png.effort", e, 1.0, 10.0)? as u8;
+                    }
+                    spec.palette = Some(palette);
+                }
+                spec.adaptive_filtering = o.adaptive_filtering.or(spec.adaptive_filtering);
             }
             OutputSpec::Png(spec)
         }
@@ -398,6 +413,14 @@ mod tests {
             (
                 r#"{"transform":{"format":"png","png":{"compressionLevel":10}}}"#,
                 "png.compressionLevel must be",
+            ),
+            (
+                r#"{"transform":{"format":"png","png":{"quality":101}}}"#,
+                "png.quality must be",
+            ),
+            (
+                r#"{"transform":{"format":"png","png":{"effort":0}}}"#,
+                "png.effort must be",
             ),
             (
                 r#"{"transform":{"format":"heif"}}"#,

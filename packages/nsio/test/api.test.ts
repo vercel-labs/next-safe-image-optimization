@@ -79,7 +79,9 @@ describe('argument validation', () => {
     ['jpeg progressive', (p) => p.jpeg({ progressive: true } as never)],
     ['jpeg mozjpeg', (p) => p.jpeg({ mozjpeg: 'yes' as never })],
     ['png compressionLevel', (p) => p.png({ compressionLevel: 10 })],
-    ['png quality', (p) => p.png({ quality: 50 } as never), 'unknown field `quality`'],
+    ['png quality', (p) => p.png({ quality: 101 }), 'png.quality must be'],
+    ['png effort', (p) => p.png({ effort: 11 }), 'png.effort must be'],
+    ['png palette', (p) => p.png({ palette: true } as never), 'unknown field `palette`'],
     ['webp effort', (p) => p.webp({ effort: 7 })],
     [
       'webp quality',

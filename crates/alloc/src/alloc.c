@@ -1,10 +1,10 @@
 // The C libraries' allocator, and (when `NSIO_COUNT_ALLOCATIONS` is defined) the shared allocation
 // counter and limit used by Rust's `ExitOnOom` (`crates/alloc/src/lib.rs`).
 //
-// `.cargo/config.toml` compiles libwebp and mozjpeg with `-Dmalloc=nsio_c_malloc` (and the same
-// for `calloc`, `realloc`, and `free`), on every target. `crates/alloc/build.rs` links this file as
-// `static:+whole-archive` so `nsio_c_malloc` and friends are always in the link before
-// `libwebp-sys` and `mozjpeg-sys` are scanned.
+// `.cargo/config.toml` compiles every C dependency (libwebp, mozjpeg, and libimagequant) with
+// `-Dmalloc=nsio_c_malloc` (and the same for `calloc`, `realloc`, and `free`), on every target.
+// `crates/alloc/build.rs` links this file as `static:+whole-archive` so `nsio_c_malloc` and friends
+// are always in the link before the C libraries are scanned.
 //
 // Where `ExitOnOom` counts allocations (`NSIO_COUNT_ALLOCATIONS`: macOS and Windows, or the
 // `force-count-allocations` feature), each C allocation counts its usable size, which `free` can

@@ -46,6 +46,9 @@ jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"]
 # wasi-sdk, like libwebp.
 mozjpeg = { version = "0.10.13", default-features = false }
 png = { version = "0.18.1", default-features = false }
+# Palette quantization for PNG output with `quality` below 100, like sharp (C, compiled with `cc`,
+# so its allocations count towards the worker's limit). Never used for decoding.
+nsio-libimagequant = { path = "../libimagequant" }
 # `color_quant` is needed for encoding.
 gif = { version = "0.14.2", default-features = false, features = ["std", "color_quant"] }
 # `image-webp` only supports lossless encoding, so lossy WebP comes from libwebp (C). Never use this

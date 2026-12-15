@@ -153,8 +153,22 @@ export interface JpegOptions {
 export interface PngOptions {
   /** zlib compression level, 0-9. Default: 6. */
   compressionLevel?: number
-  /** Default: `true` (sharp defaults to `false`). */
+  /**
+   * Default: `true` for truecolor output, and `false` for palette output (when `quality` or `effort`
+   * is set). sharp defaults to `false` for both.
+   */
   adaptiveFiltering?: boolean
+  /**
+   * 0-100. Setting this (or `effort`) quantizes to a palette of at most 256 colors with
+   * libimagequant, like sharp, using the fewest colors that reach this quality, with full
+   * dithering. Without either, output is lossless truecolor. Default: 100.
+   */
+  quality?: number
+  /**
+   * Quantization CPU effort, 1 (fastest) to 10 (slowest). Setting this (or `quality`) quantizes to a
+   * palette, like sharp. Default: 7.
+   */
+  effort?: number
 }
 
 export interface WebpOptions {

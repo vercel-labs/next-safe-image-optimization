@@ -3,9 +3,9 @@
 //!
 //! Where the platform can enforce it, it does: `RLIMIT_DATA` on Linux (set by the worker), and the
 //! memory's maximum size on wasm (set by JS). Elsewhere (macOS and Windows), [`ExitOnOom`] counts
-//! live allocations and enforces it, including the C libraries' (libwebp and mozjpeg, see
-//! `src/alloc.c`, which holds the shared counters and is linked with `+whole-archive`). The
-//! `force-count-allocations` feature also counts them on Linux and wasm
+//! live allocations and enforces it, including the C libraries' (libwebp, mozjpeg, and
+//! libimagequant, see `src/alloc.c`, which holds the shared counters and is linked with
+//! `+whole-archive`). The `force-count-allocations` feature also counts them on Linux and wasm
 //! (`cfg(nsio_count_allocations)`, see `build.rs`), on top of the platform's limit. Either way, the
 //! per-request checks (nsio-core's `Limits::memory`) use the same number.
 //!

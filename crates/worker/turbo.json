@@ -28,6 +28,8 @@
         "$TURBO_ROOT$/crates/avif-encode/Cargo.toml",
         "$TURBO_ROOT$/crates/avif-encode/src/**",
         "$TURBO_ROOT$/crates/libavif-sys/Cargo.toml",
+        "$TURBO_ROOT$/crates/libavif-sys/build.rs",
+        "$TURBO_ROOT$/crates/libavif-sys/include/**",
         "$TURBO_ROOT$/crates/libavif-sys/src/**",
         "$TURBO_ROOT$/vendor/avif-decode/Cargo.toml",
         "$TURBO_ROOT$/vendor/avif-decode/src/**",

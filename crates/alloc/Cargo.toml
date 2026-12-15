@@ -1,0 +1,23 @@
+[package]
+name = "nsio-alloc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+# Passes `count_allocations` to dependents' build scripts (`DEP_NSIO_ALLOC_COUNT_ALLOCATIONS`), so
+# that nsio-core can set the same `cfg(nsio_count_allocations)`.
+links = "nsio_alloc"
+
+[features]
+# Forces the allocator memory limit on Linux and WASM (in addition to platform memory limits). Can
+# be useful for testing those codepaths on Linux.
+force-count-allocations = []
+
+[dependencies]
+# `_exit`, for `ExitOnOom`.
+libc = { version = "0.2.190", default-features = false }
+
+[build-dependencies]
+# Compiles `src/alloc.c` as a static whole-archive library so `nsio_c_malloc` and friends are
+# always available to the C libraries compiled with `.cargo/config.toml`'s `CFLAGS`.
+cc = { version = "1.8.0", default-features = false }

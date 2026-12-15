@@ -1,5 +1,5 @@
 //! Checks that libwebp's allocations go through `nsio_c_malloc` and friends (see
-//! `.cargo/config.toml` and `crates/core/src/alloc.c`), and that they're counted on macOS and
+//! `.cargo/config.toml` and `crates/alloc/src/alloc.c`), and that they're counted on macOS and
 //! Windows, or with the `force-count-allocations` feature. In its own test binary, without
 //! `ExitOnOom` as the global allocator, so that nothing else sets the flag or changes the count.
 

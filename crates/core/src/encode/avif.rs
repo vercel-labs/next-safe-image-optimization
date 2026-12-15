@@ -73,8 +73,7 @@ pub fn encode(img: DynamicImage, spec: &AvifSpec, limits: &Limits) -> Result<(Ve
     check_dimensions(&img, MAX_DIMENSION, "AVIF")?;
     #[cfg(not(any(target_os = "linux", target_os = "wasi")))]
     {
-        let needed =
-            libavif_bytes(&img, spec).saturating_add(crate::alloc::allocated_bytes() as u64);
+        let needed = libavif_bytes(&img, spec).saturating_add(nsio_alloc::allocated_bytes() as u64);
         limits.check_alloc(needed)?;
     }
     #[cfg(any(target_os = "linux", target_os = "wasi"))]

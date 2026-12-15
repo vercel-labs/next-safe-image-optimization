@@ -7,13 +7,23 @@
 //! `src/alloc.c`, which holds the shared counters and is linked with `+whole-archive`). The
 //! `force-count-allocations` feature also counts them on Linux and wasm
 //! (`cfg(nsio_count_allocations)`, see `build.rs`), on top of the platform's limit. Either way, the
-//! per-request checks (`Limits::memory`) use the same number.
+//! per-request checks (nsio-core's `Limits::memory`) use the same number.
+//!
+//! Any crate that compiles C code with `.cargo/config.toml`'s `CFLAGS` (which redirect `malloc` and
+//! friends to `nsio_c_malloc`) must link this crate, or the link fails. Tests do that with
+//! `use nsio_alloc as _;`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::limits::DEFAULT_MEMORY;
-use crate::protocol::EXIT_OUT_OF_MEMORY;
+/// An allocation failed, or exceeded the limit. Also defined in `src/alloc.c`. nsio-core's
+/// `protocol` (which exports it to the JS wrapper) checks that its copy matches.
+pub const EXIT_OUT_OF_MEMORY: i32 = 86;
+
+/// The pool's default `limitMemoryBytes` (`DEFAULT_LIMIT_MEMORY_BYTES` in `packages/nsio/index.ts`),
+/// for a worker that wasn't given one, like in tests. Same as `image::Limits::default()`.
+pub const DEFAULT_MEMORY: u64 = 512 * 1024 * 1024;
 
 // defined in alloc.c
 #[cfg(nsio_count_allocations)]
@@ -43,7 +53,8 @@ pub fn set_memory_limit(bytes: u64) {
     }
 }
 
-pub(crate) fn memory_limit() -> u64 {
+/// The limit from [`set_memory_limit`] (`u64::MAX` for none), or [`DEFAULT_MEMORY`].
+pub fn memory_limit() -> u64 {
     LIMIT.load(Ordering::Relaxed)
 }
 
@@ -69,23 +80,22 @@ pub fn was_shim_called() -> bool {
     unsafe { nsio_c_was_shim_called() }
 }
 
-/// Whether the C libraries allocate through `nsio_c_malloc` and friends. They don't if the build
-/// didn't use `.cargo/config.toml`'s `CFLAGS` (cargo only reads it when run from inside the repo,
-/// and a `CFLAGS_<target>` with `-U` would undo it). Then, where allocations are counted, the limit
-/// wouldn't cover them, and elsewhere, a failed allocation would go to libjpeg's error handler,
-/// which panics (a crash, not a memory error). The native worker checks this at startup, and the
-/// wasm module on its first request. Where allocations are counted, only reliable while no other
-/// thread allocates.
-pub fn c_allocations_are_shimmed() -> bool {
+/// Whether a C library allocates through `nsio_c_malloc` and friends: `malloc` makes an allocation
+/// in that library (through its `malloc`), which `free` frees. See nsio-core's
+/// `c_allocations_are_shimmed`. Where allocations are counted, only reliable while no other thread
+/// allocates.
+pub fn c_allocations_are_shimmed(
+    malloc: impl FnOnce() -> *mut c_void,
+    free: impl FnOnce(*mut c_void),
+) -> bool {
     #[cfg(nsio_count_allocations)]
     let before = allocated_bytes();
-    // SAFETY: allocates 1 byte (through `malloc`), and frees it.
-    let ptr = unsafe { libwebp_sys::WebPMalloc(1) };
+    let ptr = malloc();
     #[cfg(nsio_count_allocations)]
     let shimmed = allocated_bytes() > before;
     #[cfg(not(nsio_count_allocations))]
     let shimmed = was_shim_called();
-    unsafe { libwebp_sys::WebPFree(ptr) };
+    free(ptr);
     shimmed
 }
 

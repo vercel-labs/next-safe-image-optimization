@@ -1,8 +1,8 @@
 // The C libraries' allocator, and (when `NSIO_COUNT_ALLOCATIONS` is defined) the shared allocation
-// counter and limit used by Rust's `ExitOnOom` (`crates/core/src/alloc.rs`).
+// counter and limit used by Rust's `ExitOnOom` (`crates/alloc/src/lib.rs`).
 //
 // `.cargo/config.toml` compiles libwebp and mozjpeg with `-Dmalloc=nsio_c_malloc` (and the same
-// for `calloc`, `realloc`, and `free`), on every target. `crates/core/build.rs` links this file as
+// for `calloc`, `realloc`, and `free`), on every target. `crates/alloc/build.rs` links this file as
 // `static:+whole-archive` so `nsio_c_malloc` and friends are always in the link before
 // `libwebp-sys` and `mozjpeg-sys` are scanned.
 //
@@ -31,7 +31,7 @@
 #include <unistd.h>
 #endif
 
-// Must match `EXIT_OUT_OF_MEMORY` in `crates/core/src/protocol.rs`.
+// Must match `EXIT_OUT_OF_MEMORY` in `crates/alloc/src/lib.rs`.
 #define NSIO_EXIT_OUT_OF_MEMORY 86
 
 static size_t saturating_mul(size_t a, size_t b) {

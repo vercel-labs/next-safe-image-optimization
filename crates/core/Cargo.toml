@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 # Forces the allocator memory limit on Linux and WASM (in addition to platform memory limits). Can
 # be useful for testing those codepaths on Linux.
-force-count-allocations = []
+force-count-allocations = ["nsio-alloc/force-count-allocations"]
 
 [dependencies]
 # Requests are JSON options followed by the input (see `protocol.rs`).
@@ -18,8 +18,8 @@ serde_json = { version = "1.0.151", default-features = false, features = ["std"]
 # `packages/nsio/protocol.generated.ts`.
 # Not the `typeshare` crate, which depends on chrono at runtime.
 typeshare-annotation = { version = "1.0.5", default-features = false }
-# `_exit`, for `ExitOnOom`.
-libc = { version = "0.2.190", default-features = false }
+# `ExitOnOom`, and the C libraries' allocator (see `crates/alloc`).
+nsio-alloc = { path = "../alloc" }
 
 # Decoders (memory-safe Rust). JPEG (zune-jpeg), PNG, WebP, GIF, and TIFF go through `image`, which
 # enables the default features of its codec dependencies (like zune-jpeg's SIMD, and tiff's JPEG
@@ -54,8 +54,3 @@ libwebp-sys = { version = "0.14.4", default-features = false }
 # AVIF with the system's libavif (and libaom), loaded at runtime. AVIF output is unsupported where
 # it isn't installed (and on wasm).
 nsio-avif-encode = { path = "../avif-encode" }
-
-[build-dependencies]
-# Compiles `src/alloc.c` as a static whole-archive library so `nsio_c_malloc` and friends are
-# always available to `libwebp-sys` and `mozjpeg-sys`.
-cc = { version = "1.8.0", default-features = false }

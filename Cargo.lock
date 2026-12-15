@@ -603,6 +603,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nsio-alloc"
+version = "0.0.5"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
 name = "nsio-avif-encode"
 version = "0.0.5"
 dependencies = [
@@ -617,15 +625,14 @@ dependencies = [
  "avif-decode",
  "avif-parse",
  "bytemuck",
- "cc",
  "fast_image_resize",
  "gif",
  "image",
  "jpeg-encoder",
- "libc",
  "libwebp-sys",
  "moxcms 0.9.2",
  "mozjpeg",
+ "nsio-alloc",
  "nsio-avif-encode",
  "png",
  "resvg",

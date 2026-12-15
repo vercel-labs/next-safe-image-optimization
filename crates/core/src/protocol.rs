@@ -28,10 +28,11 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::pipeline;
 use crate::request::{self, Request};
 
-/// Worker exit codes, besides 0 (stdin closed). `EXIT_OUT_OF_MEMORY` is also defined in
-/// `crates/core/src/alloc.c`.
+/// Worker exit codes, besides 0 (stdin closed). `EXIT_OUT_OF_MEMORY` comes from nsio-alloc (and its
+/// `alloc.c`), but typeshare needs a literal here.
 #[typeshare]
 pub const EXIT_OUT_OF_MEMORY: i32 = 86;
+const _: () = assert!(EXIT_OUT_OF_MEMORY == nsio_alloc::EXIT_OUT_OF_MEMORY);
 #[typeshare]
 pub const EXIT_VERSION_MISMATCH: i32 = 87;
 #[typeshare]

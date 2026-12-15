@@ -1,15 +1,12 @@
+use nsio_alloc::memory_limit;
 use serde::Deserialize;
 use typeshare_annotation::typeshare;
 
-use crate::alloc::memory_limit;
 use crate::decode::InputFormat;
 use crate::error::{Error, Result};
 
 /// Same as sharp's default `limitInputPixels`.
 pub const DEFAULT_INPUT_PIXELS: u64 = 0x3FFF * 0x3FFF;
-/// The pool's default `limitMemoryBytes` (`DEFAULT_LIMIT_MEMORY_BYTES` in `packages/nsio/index.ts`),
-/// for a worker that wasn't given one, like in tests. Same as `image::Limits::default()`.
-pub const DEFAULT_MEMORY: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug)]

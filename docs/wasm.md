@@ -31,11 +31,13 @@ Building the WebAssembly module requires the `wasm32-wasip1` Rust target and [wa
 ```sh
 rustup target add wasm32-wasip1
 WASI_SDK_PATH=/path/to/wasi-sdk pnpm build:wasm
-# Or for an optimized release build:
-WASI_SDK_PATH=/path/to/wasi-sdk pnpm build:wasm:release
+# Or for an optimized release build, which also needs binaryen's wasm-opt:
+WASI_SDK_PATH=/path/to/wasi-sdk BINARYEN_PATH=/path/to/binaryen pnpm build:wasm:release
 
 # Builds the module first (or `pnpm test:wasm:release`).
 WASI_SDK_PATH=/path/to/wasi-sdk pnpm test:wasm
 ```
 
-The module is in `target/wasm32-wasip1/debug/nsio_wasm.wasm` (or `release`). To use it from another project, set `NEXT_SAFE_IMAGE_OPTIMIZATION_WASM_PATH` to its path.
+`BINARYEN_PATH` is an extracted [binaryen release](https://github.com/WebAssembly/binaryen/releases) (CI's version is in `.github/workflows/build_and_test.yml`).
+
+The module is in `target/wasm32-wasip1/debug/nsio_wasm.wasm`, or for release builds, `target/wasm32-wasip1/release/nsio_wasm.opt.wasm` (cargo's output after wasm-opt). To use it from another project, set `NEXT_SAFE_IMAGE_OPTIMIZATION_WASM_PATH` to its path.

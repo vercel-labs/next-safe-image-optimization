@@ -1,0 +1,16 @@
+[package]
+name = "nsio-libimagequant"
+description = "Safe bindings to the BSD-licensed libimagequant 2.4.1 fork (lovell/libimagequant)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+publish.workspace = true
+
+[dependencies]
+nsio-libimagequant-sys = { path = "../libimagequant-sys" }
+
+[dev-dependencies]
+# .cargo/config.toml compiles all C code with `-Dmalloc=nsio_c_malloc` (and friends), which
+# nsio-alloc defines. Tests link it with `use nsio_alloc as _`.
+nsio-alloc = { path = "../alloc" }

@@ -129,6 +129,8 @@ export interface MetadataResponse {
 export interface PngOptions {
 	compressionLevel?: number;
 	adaptiveFiltering?: boolean;
+	quality?: number;
+	effort?: number;
 }
 
 /** The filters that `image` implements, named like sharp's. */

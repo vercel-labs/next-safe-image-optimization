@@ -1,0 +1,23 @@
+[package]
+name = "nsio-libimagequant-sys"
+description = "Raw FFI bindings to the BSD-licensed libimagequant 2.4.1 fork (lovell/libimagequant)"
+version.workspace = true
+edition.workspace = true
+# libimagequant's license (see vendor/libimagequant/COPYRIGHT): there's no real code here, only
+# bindings generated from its header, and the build script that compiles it.
+license = "BSD-2-Clause"
+readme = "../libimagequant/README.md"
+publish.workspace = true
+# Exports the same `liq_*` symbols as any other build of libimagequant.
+links = "imagequant"
+
+# `runtime` loads libclang when the build script runs (instead of linking it).
+[build-dependencies]
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
+# Compiles vendor/libimagequant (a git submodule).
+cc = { version = "1.8.0", default-features = false }
+
+[dev-dependencies]
+# .cargo/config.toml compiles all C code with `-Dmalloc=nsio_c_malloc` (and friends), which
+# nsio-alloc defines. Tests link it with `use nsio_alloc as _`.
+nsio-alloc = { path = "../alloc" }

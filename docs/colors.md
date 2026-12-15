@@ -27,7 +27,7 @@ Images are always output as [8-bit sRGB](https://en.wikipedia.org/wiki/SRGB), wi
 | 16-bit PNG and TIFF                    | Reduced to 8-bit                                                                |
 | 32-bit float TIFF                      | Clamped to 0–1 and reduced to 8-bit as if gamma-encoded (potentially incorrect) |
 
-Output is always 8 bits per channel. We do not currently use or preserve PNG palettes to improve compression.
+Output is always 8 bits per channel. Input PNG palettes aren't preserved, but PNG output with `quality` or `effort` set is quantized to a new palette (see `PngOptions.quality`).
 
 ## cICP and YUV (AVIF)
 

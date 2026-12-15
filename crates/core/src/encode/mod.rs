@@ -14,7 +14,7 @@ use typeshare_annotation::typeshare;
 pub use self::avif::AvifSpec;
 pub use self::gif::GifSpec;
 pub use self::jpeg::JpegSpec;
-pub use self::png::PngSpec;
+pub use self::png::{PaletteSpec, PngSpec};
 pub use self::webp::WebpSpec;
 use crate::error::{Error, Result};
 use crate::limits::Limits;

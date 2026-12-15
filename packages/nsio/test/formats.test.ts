@@ -116,6 +116,71 @@ describe('alpha', () => {
   })
 })
 
+describe('png quality', () => {
+  test('below 100 quantizes to a palette, like sharp', async () => {
+    const input = await inputs.png()
+    const { data, info } = await pool
+      .prepare(input)
+      .png({ quality: 50 })
+      .toBuffer({ resolveWithObject: true })
+    assert.equal(info.channels, 3)
+    assert.equal((await sharp(data).metadata()).isPalette, true)
+    await assertSimilar(data, input, 4)
+    // The same quantization and dithering as sharp, so the same pixels.
+    const theirs = await sharp(input).png({ quality: 50 }).toBuffer()
+    await assertSimilar(data, theirs, 0.5)
+    assert.ok(data.length <= theirs.length * 1.1, `${data.length} vs. sharp's ${theirs.length}`)
+  })
+
+  test('keeps alpha in the palette', async () => {
+    const input = await inputs['rgba png']()
+    const { data, info } = await pool
+      .prepare(input)
+      .png({ quality: 50 })
+      .toBuffer({ resolveWithObject: true })
+    assert.equal(info.channels, 4)
+    const meta = await sharp(data).metadata()
+    assert.deepEqual([meta.isPalette, meta.hasAlpha], [true, true])
+    // With alpha flattened: quantization changes the color of transparent pixels, like sharp's.
+    await assertSimilar(data, input, 4)
+    await assertSimilar(data, await sharp(input).png({ quality: 50 }).toBuffer(), 0.5, 4)
+  })
+
+  test('quality 100 still quantizes, like sharp', async () => {
+    const input = await inputs.png()
+    const data = await pool.prepare(input).png({ quality: 100 }).toBuffer()
+    assert.equal((await sharp(data).metadata()).isPalette, true)
+    await assertSimilar(data, await sharp(input).png({ quality: 100 }).toBuffer(), 0.5)
+  })
+
+  test('effort alone quantizes, like sharp', async () => {
+    const input = await inputs.png()
+    for (const effort of [1, 10]) {
+      const data = await pool.prepare(input).png({ effort }).toBuffer()
+      assert.equal((await sharp(data).metadata()).isPalette, true)
+      await assertSimilar(data, await sharp(input).png({ effort }).toBuffer(), 0.5)
+    }
+  })
+
+  test('without quality or effort, output is lossless truecolor', async () => {
+    const input = await inputs.png()
+    const data = await pool.prepare(input).png({ compressionLevel: 9 }).toBuffer()
+    assert.equal((await sharp(data).metadata()).isPalette, false)
+    await assertSimilar(data, input, 0)
+  })
+
+  test('must be an integer from 0 to 100', async () => {
+    const input = await inputs.png()
+    for (const quality of [-1, 101, 50.5]) {
+      await assert.rejects(pool.prepare(input).png({ quality }).toBuffer(), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_OPTIONS',
+        message: /png\.quality must be an integer between 0 and 100/,
+      })
+    }
+  })
+})
+
 describe('avif', () => {
   test('metadata', async () => {
     const meta = await pool.prepare(await inputs['avif with alpha']()).metadata()

@@ -19,8 +19,10 @@ pub use zune_jpeg::JpegScale;
 /// After the reduced IDCT, the resampler still shrinks the image by at least this much. The reduced
 /// IDCT keeps each 8x8 block's lowest frequencies, which is a good low-pass filter, but on its own
 /// it's a box-like reduction: leaving at least a 2x shrink to the caller's kernel (Lanczos 3, by
-/// default) keeps the output's quality the same as from a full-size decode. libvips does much the
-/// same: sharp lowers its shrink-on-load factor so that some of the shrink is always left over.
+/// default) keeps the output's quality the same as from a full-size decode. This matches sharp with
+/// `fastShrinkOnLoad: false`. Its default (`true`) picks the largest of 8, 4, and 2 that's at most
+/// the shrink, halving it only if it equals the shrink rounded down, so as little as about 1.1x can
+/// be left over (a 9x shrink loads at 1/8).
 const MIN_REMAINING_SHRINK: f64 = 2.0;
 
 /// The ratios we decode at, smallest first. zune-jpeg supports every `n/8`, but its reduced IDCTs are

@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_sharps_factors() {
+    fn matches_sharp_shrink_on_load() {
         let cases = [
             (f64::NAN, None),
             (0.5, None),
@@ -180,6 +180,41 @@ mod tests {
         ];
         for (shrink, expected) in cases {
             assert_eq!(choose_scale(shrink), expected, "{shrink}");
+        }
+    }
+
+    /// A literal port of sharp's JPEG shrink-on-load selection (`src/pipeline.cc`, with its default
+    /// `fastShrinkOnLoad: true`), so `choose_scale`'s thresholds are checked against sharp's own
+    /// algorithm rather than only restated.
+    fn sharp_jpeg_shrink_on_load(shrink: f64) -> i32 {
+        let factor = 1;
+        let mut jpeg_shrink_on_load = 1;
+        if shrink >= f64::from(8 * factor) {
+            jpeg_shrink_on_load = 8;
+        } else if shrink >= f64::from(4 * factor) {
+            jpeg_shrink_on_load = 4;
+        } else if shrink >= f64::from(2 * factor) {
+            jpeg_shrink_on_load = 2;
+        }
+        // "Lower shrink-on-load for known libjpeg rounding errors". C++'s `static_cast<int>`
+        // truncates toward zero, like Rust's `as`.
+        if jpeg_shrink_on_load > 1 && shrink as i32 == jpeg_shrink_on_load {
+            jpeg_shrink_on_load /= 2;
+        }
+        jpeg_shrink_on_load
+    }
+
+    #[test]
+    fn agrees_with_sharps_algorithm() {
+        // Every hundredth from 0 to 20, plus the values just below each threshold.
+        let shrinks = (0..=2000)
+            .map(|i| f64::from(i) / 100.0)
+            .chain([2.0, 3.0, 4.0, 5.0, 8.0, 9.0].map(|t: f64| t.next_down()));
+        for shrink in shrinks {
+            let ours = choose_scale(shrink).map_or(1, |scale| {
+                i32::try_from(scale.denominator() / scale.numerator()).unwrap()
+            });
+            assert_eq!(ours, sharp_jpeg_shrink_on_load(shrink), "{shrink}");
         }
     }
 }

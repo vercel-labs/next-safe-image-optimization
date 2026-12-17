@@ -21,24 +21,31 @@ pub struct Output {
     pub format: OutputFormat,
 }
 
+impl Pipeline {
+    /// Auto-orientation (if enabled), then the rotation.
+    fn transform(&self, header: &Header) -> Transform {
+        let mut transform = Transform::IDENTITY;
+        if self.auto_orient {
+            transform = Transform::from_orientation(header.orientation);
+        }
+        transform.then(Transform::from_rotation(self.rotate))
+    }
+}
+
 /// Calls `on_decoded` once the input is decoded, before the rest of the pipeline runs.
 pub fn run(input: Vec<u8>, pipeline: &Pipeline, on_decoded: impl FnOnce()) -> Result<Output> {
-    // Vector images have no orientation, so only the rotation applies.
-    let decoded = decode::decode(&input, &pipeline.limits, |width, height| {
+    // Vector images are rendered at the size they're resized to, and JPEGs may be decoded at a
+    // reduced size (shrink-on-load), so `ops::resize` only does the rest.
+    let decoded = decode::decode(&input, &pipeline.limits, |header| {
         pipeline.resize.as_ref().map_or(1.0, |spec| {
-            let transform = Transform::from_rotation(pipeline.rotate);
-            ops::vector_scale((width, height), spec, transform)
+            let source = (header.width, header.height);
+            ops::load_shrink(source, spec, pipeline.transform(header))
         })
     })?;
     drop(input);
     on_decoded();
 
-    let mut transform = Transform::IDENTITY;
-    if pipeline.auto_orient {
-        transform = Transform::from_orientation(decoded.header.orientation);
-    }
-    transform = transform.then(Transform::from_rotation(pipeline.rotate));
-
+    let transform = pipeline.transform(&decoded.header);
     let mut img = decoded.image;
     if let Some(spec) = &pipeline.resize {
         img = ops::resize(img, spec, transform, &pipeline.limits)?;

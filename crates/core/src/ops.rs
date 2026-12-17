@@ -57,10 +57,11 @@ fn resolve_shrink(
     (shrink.min(width), shrink.min(height))
 }
 
-/// The scale to render a vector image at, given its natural size. Like sharp, this is the common
-/// part of both axes' shrink factors, so that [`resize`] only has the rest left to do (if
-/// anything).
-pub fn vector_scale((width, height): (u32, u32), spec: &ResizeSpec, transform: Transform) -> f64 {
+/// How much an image of this size is about to be shrunk: the common part of both axes' shrink
+/// factors (values greater than one reduce the image), like sharp. A vector image is rendered at
+/// that size, and a JPEG may be decoded at a fraction of its size (see
+/// `decode::jpeg::shrink_factor`), so that [`resize`] only has the rest left to do (if anything).
+pub fn load_shrink((width, height): (u32, u32), spec: &ResizeSpec, transform: Transform) -> f64 {
     let targets = transform.input_dims((spec.width, spec.height));
     if targets == (None, None) {
         return 1.0;
@@ -71,7 +72,7 @@ pub fn vector_scale((width, height): (u32, u32), spec: &ResizeSpec, transform: T
         spec.without_enlargement,
         spec.without_reduction,
     );
-    1.0 / hshrink.min(vshrink)
+    hshrink.min(vshrink)
 }
 
 fn scaled_dim(dim: u32, shrink: f64) -> f64 {
@@ -93,6 +94,9 @@ fn crop_dim(dim: u32, target: Option<u32>, shrink: f64) -> (f64, u32) {
 
 /// Resizes in the input frame, where `transform` is the rotation that will be applied afterwards.
 /// The crop is centered, so it's the same in either frame.
+///
+/// Like sharp, the output size is computed from `img`'s size, which is smaller than the input's if
+/// it was shrunk on load (a rendered SVG, or a JPEG decoded at a reduced size).
 pub fn resize(
     img: DynamicImage,
     spec: &ResizeSpec,

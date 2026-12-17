@@ -25,6 +25,9 @@ libc = { version = "0.2.190", default-features = false }
 # enables the default features of its codec dependencies (like zune-jpeg's SIMD, and tiff's JPEG
 # support). The worker's limits bound them (see AGENTS.md).
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "tiff"] }
+# The same zune-jpeg as `image`'s, directly, for its reduced IDCT (shrink-on-load, see
+# `decode/jpeg.rs`), which `image` doesn't expose. 0.5.17 is the first release with it.
+zune-jpeg = { version = "0.5.17", default-features = false, features = ["std", "x86", "neon"] }
 # Vendored as a git subtree to disable rav1d's asm (see vendor/avif-decode/Cargo.toml).
 avif-decode = { path = "../../vendor/avif-decode", default-features = false }
 # Same version as avif-decode uses, to match on its errors.

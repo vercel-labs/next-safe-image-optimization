@@ -2,7 +2,7 @@
 //! come from Satori, which converts text to paths. Only `data:` URLs are loaded, never files.
 //!
 //! Like sharp, SVGs are rendered at the size they're being resized to (see
-//! [`crate::ops::vector_scale`]), instead of being rasterized at their natural size and resampled.
+//! [`crate::ops::load_shrink`]), instead of being rasterized at their natural size and resampled.
 //!
 //! The pixel limit applies to the natural and rendered sizes, but not to embedded raster images:
 //! resvg decodes those itself while rendering, without size checks, so only the worker's memory

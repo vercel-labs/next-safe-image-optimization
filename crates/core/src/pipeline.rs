@@ -1,3 +1,5 @@
+use image::metadata::Orientation;
+
 use crate::color;
 use crate::decode::{self, Header};
 use crate::encode::{self, Encoded, OutputFormat, OutputSpec};
@@ -16,6 +18,17 @@ pub struct Pipeline {
     pub output: OutputSpec,
 }
 
+impl Pipeline {
+    /// Auto-orientation (if enabled), then the rotation.
+    fn transform(&self, orientation: Orientation) -> Transform {
+        let mut transform = Transform::IDENTITY;
+        if self.auto_orient {
+            transform = Transform::from_orientation(orientation);
+        }
+        transform.then(Transform::from_rotation(self.rotate))
+    }
+}
+
 pub struct Output {
     pub encoded: Encoded,
     pub format: OutputFormat,
@@ -23,25 +36,20 @@ pub struct Output {
 
 /// Calls `on_decoded` once the input is decoded, before the rest of the pipeline runs.
 pub fn run(input: Vec<u8>, pipeline: &Pipeline, on_decoded: impl FnOnce()) -> Result<Output> {
-    // Vector images have no orientation, so only the rotation applies.
-    let decoded = decode::decode(&input, &pipeline.limits, |width, height| {
+    // Vector images have no orientation, so only the rotation applies to them.
+    let decoded = decode::decode(&input, &pipeline.limits, |width, height, orientation| {
         pipeline.resize.as_ref().map_or(1.0, |spec| {
-            let transform = Transform::from_rotation(pipeline.rotate);
-            ops::vector_scale((width, height), spec, transform)
+            ops::load_shrink((width, height), spec, pipeline.transform(orientation))
         })
     })?;
     drop(input);
     on_decoded();
 
-    let mut transform = Transform::IDENTITY;
-    if pipeline.auto_orient {
-        transform = Transform::from_orientation(decoded.header.orientation);
-    }
-    transform = transform.then(Transform::from_rotation(pipeline.rotate));
+    let transform = pipeline.transform(decoded.header.orientation);
 
     let mut img = decoded.image;
     if let Some(spec) = &pipeline.resize {
-        img = ops::resize(img, spec, transform, &pipeline.limits)?;
+        img = ops::resize(img, decoded.reduced, spec, transform, &pipeline.limits)?;
     }
     // After resizing, because it's cheaper on fewer pixels.
     if let Some(icc) = &decoded.header.icc_profile {

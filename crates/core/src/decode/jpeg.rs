@@ -1,6 +1,6 @@
-//! Reduced-size JPEG decoding, matching sharp's default shrink-on-load (`fastShrinkOnLoad: true`):
-//! when a JPEG is about to be shrunk by 3x or more, zune-jpeg's reduced IDCT decodes it straight to
-//! 1/2, 1/4, or 1/8 of its size, so the full-size pixels never exist.
+//! Reduced-size JPEG decoding, like sharp's shrink-on-load: when a JPEG is about to be shrunk by 5x
+//! or more, zune-jpeg's reduced IDCT decodes it straight to 1/4 or 1/8 of its size, so the
+//! full-size pixels never exist. See [`choose_scale`] for why there's no 1/2.
 //!
 //! `image` doesn't expose reduced-IDCT decoding, so this calls zune-jpeg directly (the same crate
 //! and version that `image` uses, adding no decoder). The header (dimensions, orientation, ICC
@@ -22,13 +22,20 @@ pub fn ratio(scale: JpegScale) -> f64 {
     scale.numerator() as f64 / scale.denominator() as f64
 }
 
-/// Reduced-IDCT scale matching sharp's default (`fastShrinkOnLoad: true`) shrink-on-load
-/// thresholds (`src/pipeline.cc`), given how much the image will shrink on its least-shrunk axis:
-/// 1/8 at >= 9x, 1/4 at >= 5x, 1/2 at >= 3x, and `None` (full size) below 3x.
+/// The reduced-IDCT scale to decode at, given how much the image will shrink on its least-shrunk
+/// axis: 1/8 at >= 9x, 1/4 at >= 5x, and `None` (full size) below 5x.
 ///
-/// sharp computes this as the largest of 8, 4, and 2 that's <= `shrink`, halved when
-/// `trunc(shrink)` equals it, which always leaves at least 9/8 = 1.125x for the resampler.
-/// zune-jpeg also supports the other `n/8` ratios, which libvips (and so sharp) doesn't use.
+/// These are sharp's default (`fastShrinkOnLoad: true`) thresholds for 1/8 and 1/4 (`pipeline.cc`:
+/// the largest of 8, 4, and 2 that's <= `shrink`, halved when `trunc(shrink)` equals it), so the
+/// resampler is always left at least 9/8 = 1.125x.
+///
+/// sharp also decodes at 1/2 from 3x, but we don't. zune-jpeg's reduced IDCTs are scalar, while
+/// its full-size 8x8 IDCT (and upsampling) uses SIMD (AVX2, NEON). The 1x1 and 2x2 kernels skip
+/// enough work to win anyway, but the scalar 4x4 kernel costs about as much as the SIMD 8x8 one it
+/// replaces: decoding and resizing a 3000x2000 JPEG at 1/2 took about 10% longer than at full size
+/// (x86-64, AVX2). It also leaves less of the shrink to the resampler's better filter. Revisit if
+/// zune-jpeg vectorizes its reduced IDCTs. zune-jpeg also supports the other `n/8` ratios, which
+/// are scalar too, and which libvips doesn't use.
 pub fn choose_scale(shrink: f64) -> Option<JpegScale> {
     if !shrink.is_finite() {
         return None;
@@ -37,8 +44,6 @@ pub fn choose_scale(shrink: f64) -> Option<JpegScale> {
         Some(JpegScale::Eighth)
     } else if shrink >= 5.0 {
         Some(JpegScale::Quarter)
-    } else if shrink >= 3.0 {
-        Some(JpegScale::Half)
     } else {
         None
     }
@@ -150,7 +155,7 @@ mod tests {
 
     /// A literal port of sharp's JPEG shrink-on-load selection (`src/pipeline.cc`, with its default
     /// `fastShrinkOnLoad: true`), so `choose_scale`'s thresholds are checked against sharp's own
-    /// algorithm rather than only restated.
+    /// algorithm rather than only restated. `choose_scale` deliberately never picks 1/2.
     fn sharp_jpeg_shrink_on_load(shrink: f64) -> i32 {
         let factor = 1;
         let mut jpeg_shrink_on_load = 1;
@@ -170,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn agrees_with_sharps_algorithm() {
+    fn agrees_with_sharps_algorithm_except_half() {
         // Every hundredth from 0 to 20, plus the values just below each threshold.
         let shrinks = (0..=2000)
             .map(|i| f64::from(i) / 100.0)
@@ -179,7 +184,11 @@ mod tests {
             let ours = choose_scale(shrink).map_or(1, |scale| {
                 i32::try_from(scale.denominator() / scale.numerator()).unwrap()
             });
-            assert_eq!(ours, sharp_jpeg_shrink_on_load(shrink), "{shrink}");
+            let sharps = match sharp_jpeg_shrink_on_load(shrink) {
+                2 => 1,
+                factor => factor,
+            };
+            assert_eq!(ours, sharps, "{shrink}");
         }
     }
 }

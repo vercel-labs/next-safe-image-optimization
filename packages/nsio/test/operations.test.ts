@@ -106,14 +106,14 @@ describe('resize matches sharp', () => {
   })
 })
 
-// JPEGs are decoded with a reduced IDCT at sharp's shrink-on-load factors (`decode/jpeg.rs`): 1/2
-// from a 3x shrink, 1/4 from 5x, and 1/8 from 9x. Odd sizes aren't multiples of the reduced size,
-// so the output size must still be computed from the full size, like sharp's.
+// JPEGs are decoded with a reduced IDCT at 1/4 from a 5x shrink and 1/8 from 9x (`decode/jpeg.rs`).
+// Odd sizes aren't multiples of the reduced size, so the output size must still be computed from
+// the full size, like sharp's. sharp decodes at 1/2 from 3x and we don't, so those stay full size.
 describe('reduced-IDCT JPEG decoding matches sharp', () => {
   const cases: [string, number, number, number | undefined, number | undefined][] = [
     ['full size', 1001, 667, 335, undefined],
-    ['1/2', 1001, 667, 333, undefined],
-    ['1/2 (halved)', 1600, 1200, 300, 300],
+    ['full size (sharp: 1/2)', 1001, 667, 333, undefined],
+    ['full size (sharp: 1/2, halved)', 1600, 1200, 300, 300],
     ['1/4', 1001, 667, 150, undefined],
     ['1/4 (halved)', 2003, 1001, 120, 120],
     ['1/8', 1600, 1200, 100, 100],

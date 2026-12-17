@@ -1,9 +1,10 @@
-//! Reduced-size JPEG decoding (like libvips's shrink-on-load): when the image is about to be
-//! shrunk by 8x or more, zune-jpeg's reduced IDCT decodes it straight to 1/4 or 1/8 of its size,
-//! so the full-size pixels never exist. The header (dimensions, orientation, ICC profile) still comes from
-//! `image`'s decoder, and full-size decoding still goes through it.
+//! Reduced-size JPEG decoding, matching sharp's default shrink-on-load (`fastShrinkOnLoad: true`):
+//! when a JPEG is about to be shrunk by 3x or more, zune-jpeg's reduced IDCT decodes it straight to
+//! 1/2, 1/4, or 1/8 of its size, so the full-size pixels never exist.
 //!
-//! zune-jpeg is the same crate (and version) that `image` uses, so this adds no decoder.
+//! `image` doesn't expose reduced-IDCT decoding, so this calls zune-jpeg directly (the same crate
+//! and version that `image` uses, adding no decoder). The header (dimensions, orientation, ICC
+//! profile) and full-size decoding still go through `image`'s decoder.
 
 use image::{DynamicImage, GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
 use zune_core::bytestream::ZCursor;
@@ -16,38 +17,31 @@ use crate::error::{Error, Result};
 
 pub use zune_jpeg::JpegScale;
 
-/// After the reduced IDCT, the resampler still shrinks the image by at least this much. The reduced
-/// IDCT keeps each 8x8 block's lowest frequencies, which is a good low-pass filter, but on its own
-/// it's a box-like reduction: leaving at least a 2x shrink to the caller's kernel (Lanczos 3, by
-/// default) keeps the output's quality the same as from a full-size decode. This matches sharp with
-/// `fastShrinkOnLoad: false`. Its default (`true`) picks the largest of 8, 4, and 2 that's at most
-/// the shrink, halving it only if it equals the shrink rounded down, so as little as about 1.1x can
-/// be left over (a 9x shrink loads at 1/8).
-const MIN_REMAINING_SHRINK: f64 = 2.0;
-
-/// The ratios we decode at, smallest first. zune-jpeg supports every `n/8`, but its reduced IDCTs are
-/// scalar, while its full-size IDCT and upsampling use SIMD. Measured on x86_64
-/// (AVX2), decoding a 3000x2000 4:2:0 JPEG and resizing it with Lanczos 3 takes about 19 ms at
-/// full size, 9 ms at 1/8, 15 ms at 1/4, 17-18 ms at 3/8 (within noise of full size), 21 ms at 1/2,
-/// and 37-67 ms at 5/8 to 7/8. So only 1/8 and 1/4 are faster. Revisit this when zune-jpeg's reduced
-/// IDCT gets SIMD.
-const SCALES: [JpegScale; 2] = [JpegScale::Eighth, JpegScale::Quarter];
-
 /// The ratio of `scale`, as a float.
 pub fn ratio(scale: JpegScale) -> f64 {
     scale.numerator() as f64 / scale.denominator() as f64
 }
 
-/// The smallest of [`SCALES`] that still leaves [`MIN_REMAINING_SHRINK`], given how much the image
-/// will shrink on its least-shrunk axis (1 or less if it won't shrink at all). `None` for full size,
-/// which is any shrink under 8x.
+/// Reduced-IDCT scale matching sharp's default (`fastShrinkOnLoad: true`) shrink-on-load
+/// thresholds (`src/pipeline.cc`), given how much the image will shrink on its least-shrunk axis:
+/// 1/8 at >= 9x, 1/4 at >= 5x, 1/2 at >= 3x, and `None` (full size) below 3x.
+///
+/// sharp computes this as the largest of 8, 4, and 2 that's <= `shrink`, halved when
+/// `trunc(shrink)` equals it, which always leaves at least 9/8 = 1.125x for the resampler.
+/// zune-jpeg also supports the other `n/8` ratios, which libvips (and so sharp) doesn't use.
 pub fn choose_scale(shrink: f64) -> Option<JpegScale> {
     if !shrink.is_finite() {
         return None;
     }
-    SCALES
-        .into_iter()
-        .find(|&scale| shrink * ratio(scale) >= MIN_REMAINING_SHRINK)
+    if shrink >= 9.0 {
+        Some(JpegScale::Eighth)
+    } else if shrink >= 5.0 {
+        Some(JpegScale::Quarter)
+    } else if shrink >= 3.0 {
+        Some(JpegScale::Half)
+    } else {
+        None
+    }
 }
 
 /// Decodes `input` at `scale`, with the same color handling as `image`'s JPEG decoder (CMYK and
@@ -82,7 +76,7 @@ pub fn decode_scaled(input: &[u8], scale: JpegScale) -> Result<Option<DynamicIma
         .decode_scaled_into(scale, &mut pixels)
         .map_err(decode_error)?;
 
-    // At most 65535 * 7 / 8 on each axis, so these can't fail.
+    // JPEG dimensions are u16, so scaled dimensions always fit in u32.
     let (width, height) = (width as u32, height as u32);
     let image: Option<DynamicImage> = match out_color {
         ColorSpace::RGB => RgbImage::from_raw(width, height, pixels).map(Into::into),
@@ -165,19 +159,27 @@ mod tests {
     }
 
     #[test]
-    fn leaves_a_2x_shrink() {
-        assert_eq!(choose_scale(f64::NAN), None);
-        assert_eq!(choose_scale(0.5), None);
-        assert_eq!(choose_scale(1.0), None);
-        assert_eq!(choose_scale(4.6875), None);
-        assert_eq!(choose_scale(7.9), None);
-        assert_eq!(choose_scale(8.0), Some(JpegScale::Quarter));
-        assert_eq!(choose_scale(15.9), Some(JpegScale::Quarter));
-        assert_eq!(choose_scale(16.0), Some(JpegScale::Eighth));
-        assert_eq!(choose_scale(1000.0), Some(JpegScale::Eighth));
-        for shrink in [8.0, 10.0, 16.0, 100.0] {
-            let scale = choose_scale(shrink).unwrap();
-            assert!(shrink * ratio(scale) >= MIN_REMAINING_SHRINK);
+    fn matches_sharps_factors() {
+        let cases = [
+            (f64::NAN, None),
+            (0.5, None),
+            (1.0, None),
+            (2.0, None),
+            (2.99, None),
+            (3.0, Some(JpegScale::Half)),
+            (3.99, Some(JpegScale::Half)),
+            // Halved, because it equals the shrink rounded down.
+            (4.0, Some(JpegScale::Half)),
+            (4.6875, Some(JpegScale::Half)),
+            (5.0, Some(JpegScale::Quarter)),
+            (7.99, Some(JpegScale::Quarter)),
+            (8.0, Some(JpegScale::Quarter)),
+            (8.99, Some(JpegScale::Quarter)),
+            (9.0, Some(JpegScale::Eighth)),
+            (1000.0, Some(JpegScale::Eighth)),
+        ];
+        for (shrink, expected) in cases {
+            assert_eq!(choose_scale(shrink), expected, "{shrink}");
         }
     }
 }

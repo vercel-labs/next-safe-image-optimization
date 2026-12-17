@@ -201,12 +201,12 @@ mod tests {
         ));
     }
 
-    /// Image crates that resvg uses directly (for embedded images) must be the same versions that
-    /// `image` uses, so that we don't ship two copies.
+    /// Image crates used directly by `resvg` (for embedded images) or `nsio-core` (for reduced-IDCT
+    /// JPEGs) must resolve to the same versions that `image` uses, so that we don't ship two copies.
     #[test]
     fn image_crates_are_deduplicated() {
         let lock = include_str!("../../../../Cargo.lock");
-        for name in ["zune-jpeg", "png", "gif", "image-webp"] {
+        for name in ["zune-jpeg", "zune-core", "png", "gif", "image-webp"] {
             let count = lock.matches(&format!("name = \"{name}\"\n")).count();
             assert_eq!(count, 1, "{name} is in Cargo.lock {count} times");
         }

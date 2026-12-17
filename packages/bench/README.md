@@ -63,16 +63,16 @@ An instruction count measures work, not time: it doesn't see cache misses, branc
 
 `Bun.Image` has no call for auto-orienting, because `autoOrient` is its constructor's default and applies the EXIF orientation before everything else, and its `resize(width)` keeps the aspect ratio like sharp's. On the small input its output has the same dimensions as sharp's and its pixels are within about 2/255 per channel; on the large one it rounds the height down to 426 where sharp rounds it up to 427.
 
-Inputs are a 600x450 JPEG with EXIF orientation 5 resized to 225px (the size and pipeline `@napi-rs/image`'s benchmark uses), a 3000x2000 JPEG resized to 640px (closer to a photo someone would upload), and the same 3000x2000 JPEG resized to a 256px thumbnail (which `@next/safe-image-optimization` decodes at 1/4 with a reduced IDCT). The results below predate the thumbnail input. Output formats are WebP (quality 75), JPEG (quality 75), and AVIF (quality 70, 4:2:0).
+Inputs are a 600x450 JPEG with EXIF orientation 5 resized to 225px (the size and pipeline `@napi-rs/image`'s benchmark uses), a 3000x2000 JPEG resized to 640px (closer to a photo someone would upload), and the same 3000x2000 JPEG resized to a 256px thumbnail (which sharp and `@next/safe-image-optimization` decode at 1/8). Output formats are WebP (quality 75), JPEG (quality 75), and AVIF (quality 70, 4:2:0).
 
-Two entries can be missing from the AVIF suites. `@next/safe-image-optimization` has no AVIF encoder at all. `Bun.Image` encodes JPEG, PNG, and WebP with codecs linked into every build, but goes to the operating system for AVIF, which Linux has no encoder for and macOS only has on Apple Silicon M3+; `libraries.ts` finds out by encoding an 8x8 image at startup, so the row appears on a machine that can.
+Two entries can be missing from the AVIF suites. `@next/safe-image-optimization` encodes AVIF with the system's libavif (built with libaom, see [AVIF output](../../docs/avif.md)), so `libraries.ts` asks the pool's `outputFormats()` at startup and only adds its AVIF cells where the workers can load it. `Bun.Image` encodes JPEG, PNG, and WebP with codecs linked into every build, but goes to the operating system for AVIF, which Linux has no encoder for and macOS only has on Apple Silicon M3+; `libraries.ts` finds out by encoding an 8x8 image at startup, so the row appears on a machine that can.
 
 ## What the numbers don't say
 
 Each library runs with its own defaults, because that's what a caller gets. The defaults are not equivalent:
 
 - **Different encoders.** sharp's and `Bun.Image`'s JPEG encoder is libjpeg-turbo, `@napi-rs/image`'s is mozjpeg, and this library's default is the pure-Rust `jpeg-encoder` (mozjpeg, without assembly, behind `mozjpeg: true`). The AVIF encoders differ too. Equal `quality` numbers are not equal visual quality, and the output sizes in the table differ by much more than the quality setting suggests.
-- **Different amounts of work.** libvips decodes a JPEG at a reduced DCT scale when the result is going to be shrunk (shrink-on-load), and `Bun.Image` does the same whenever the target is at most half the source, so both of them decode far fewer pixels than the other two on the large input. `@next/safe-image-optimization` only does it when the image shrinks by 8x or more (at 1/4 or 1/8), which only the thumbnail input does. That's a real advantage, not a measurement artifact, but it's an advantage at one specific step.
+- **Different amounts of work.** libvips, `Bun.Image`, and `@next/safe-image-optimization` all decode a JPEG at a reduced DCT scale when the result is going to be shrunk (shrink-on-load), while `@napi-rs/image` always decodes at full size. sharp and `@next/safe-image-optimization` use the same factors (1/2 for the large input, 1/8 for the thumbnail), though zune-jpeg's reduced IDCTs are scalar while libjpeg-turbo's have SIMD. `Bun.Image` reduces whenever the target is at most half the source. That's a real advantage, not a measurement artifact, but it's an advantage at one specific step.
 - **Different metadata.** `Bun.Image` copies the input's ICC profile into its output; sharp, `@napi-rs/image`, and this library all drop it. That's about 0.5 kB of every output size `Bun.Image` reports, so the `output` column isn't quite comparable either.
 - **Different ways of using the cores.** libvips splits a single image across its own threads (`VIPS_CONCURRENCY`, which defaults to the core count), so several images in flight on a small machine oversubscribe the CPU. `@next/safe-image-optimization` processes each image in one single-threaded worker, so its throughput comes entirely from running several at once. Run `--concurrency 1` as well as the default to see both ends of that; the results below include it.
 - **Different isolation.** This library pays for a worker process per image (and for copying the image in and out of it) in exchange for keeping a decoder bug out of the Node.js process. sharp, `@napi-rs/image`, and `Bun.Image` all decode in the same process, so an input that reaches a bug in one of them reaches the whole application. The two `@next/safe-image-optimization` rows bracket what avoiding that costs.
@@ -80,84 +80,101 @@ Each library runs with its own defaults, because that's what a caller gets. The 
 
 ## Results
 
-One run per runtime, each on a 4 vCPU Intel Xeon @ 2.90GHz (Amazon Linux 2023, x64), with the default 4 images in flight, `UV_THREADPOOL_SIZE` unset, sharp 0.35.5 (libvips 8.18.7), and `@napi-rs/image` 1.16.0.
+One run per runtime, back to back on the same freshly started 4 vCPU x86-64 Vercel Sandbox (Intel Xeon @ 2.90GHz, 8 GB, Ubuntu 26.04), with the default 4 images in flight, `UV_THREADPOOL_SIZE` unset, sharp 0.35.5 (libvips 8.18.7), and `@napi-rs/image` 1.16.0. `@next/safe-image-optimization` is a release worker built from this repository (0.0.5, with JPEG shrink-on-load), with Ubuntu's `libavif16` (libavif 1.3.0, aom 3.13.1) for AVIF.
 
-These are shared cloud VMs, and the two runs are on different ones, so compare rows within a table rather than across the two, treat the ratios as approximate, and rerun on your own hardware.
+This is a shared cloud VM, and each cell is a single 10-second measurement (5 seconds for latency). sharp, whose code is the same in both runs, moved by up to 8% between them, so treat smaller differences as noise, and rerun on your own hardware.
 
 ### Node.js
 
-Node.js v22.23.4, `@next/safe-image-optimization` 0.0.1 (the prebuilt release worker from npm, because the machine that ran this had no Rust toolchain; the only changes to the worker and to the wrapper's image path since `v0.0.1` are comments and where the worker binary is looked up).
-
-Completed images per second, with 4 in flight at once. Repeat runs agreed within about 6%.
+Node.js v24.24.0. Completed images per second, with 4 in flight at once.
 
 **600x450 JPEG, EXIF orientation 5 → 225px** (the input and pipeline `@napi-rs/image`'s benchmark uses)
 
 | Library                                                  | WebP q75 | JPEG q75 | AVIF q70 |
 | -------------------------------------------------------- | -------: | -------: | -------: |
-| sharp                                                    |      179 |      251 |     14.9 |
-| `@napi-rs/image`                                         |      263 |      337 |     25.3 |
-| `@next/safe-image-optimization`                          |      210 |      298 |        — |
-| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      254 |      382 |        — |
+| sharp                                                    |      167 |      265 |     14.7 |
+| `@napi-rs/image`                                         |      248 |      357 |     26.7 |
+| `@next/safe-image-optimization`                          |      314 |      605 |     26.6 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      385 |      931 |     27.4 |
 
 **3000x2000 JPEG → 640px**
 
 | Library                                                  | WebP q75 | JPEG q75 | AVIF q70 |
 | -------------------------------------------------------- | -------: | -------: | -------: |
-| sharp                                                    |     54.2 |     83.6 |      4.6 |
-| `@napi-rs/image`                                         |     25.7 |     28.4 |      8.2 |
-| `@next/safe-image-optimization`                          |     23.7 |     26.8 |        — |
-| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |     26.6 |     30.3 |        — |
+| sharp                                                    |     58.0 |     90.9 |      4.7 |
+| `@napi-rs/image`                                         |     26.1 |     28.6 |      8.2 |
+| `@next/safe-image-optimization`                          |     70.8 |      109 |     10.3 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |     80.5 |      124 |     10.7 |
 
-And the same pipelines with only one image at a time, as latency per image in milliseconds (a shorter run, so the sample is smaller):
+**3000x2000 JPEG → 256px thumbnail**
 
-| Library                                                  | small WebP | small JPEG | large WebP | large JPEG |
-| -------------------------------------------------------- | ---------: | ---------: | ---------: | ---------: |
-| sharp                                                    |       18.0 |       10.7 |       65.0 |       41.5 |
-| `@napi-rs/image`                                         |       15.9 |       11.6 |      154.2 |      142.4 |
-| `@next/safe-image-optimization`                          |       17.8 |       11.5 |      160.2 |      142.7 |
-| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |       15.5 |       10.0 |      147.1 |      135.8 |
+| Library                                                  | WebP q75 | JPEG q75 | AVIF q70 |
+| -------------------------------------------------------- | -------: | -------: | -------: |
+| sharp                                                    |      176 |      230 |     21.3 |
+| `@napi-rs/image`                                         |     28.4 |     29.2 |     17.2 |
+| `@next/safe-image-optimization`                          |      221 |      264 |     36.7 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      249 |      306 |     39.3 |
+
+And the same pipelines with only one image at a time, as latency per image in milliseconds:
+
+| Library                                                  | small WebP | small JPEG | large WebP | large JPEG | thumbnail WebP | thumbnail JPEG |
+| -------------------------------------------------------- | ---------: | ---------: | ---------: | ---------: | -------------: | -------------: |
+| sharp                                                    |       17.5 |       11.2 |       68.1 |       41.9 |           19.0 |           15.0 |
+| `@napi-rs/image`                                         |       15.4 |       11.6 |      160.9 |      142.9 |          144.0 |          161.3 |
+| `@next/safe-image-optimization`                          |       10.8 |        5.1 |       53.1 |       35.8 |           17.4 |           14.5 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |        9.0 |        3.9 |       49.2 |       32.8 |           15.5 |           12.2 |
 
 ### Bun
 
-Bun 1.4.4, `@next/safe-image-optimization` 0.0.2 (again the prebuilt release worker from npm). This is the only run with a `Bun.Image` row, and because the machine is Linux, its AVIF cells are empty like `@next/safe-image-optimization`'s.
+Bun 1.4.5. This is the only run with a `Bun.Image` row, and because the machine is Linux, it has no AVIF encoder.
 
-Completed images per second, with 4 in flight at once, as the median of three runs. They agreed within about 7%, apart from sharp's small JPEG (17%) and large AVIF (26%) cells, which is this VM rather than anything about sharp.
+Completed images per second, with 4 in flight at once:
 
-**600x450 JPEG, EXIF orientation 5 → 225px**
+**600x450 JPEG, EXIF orientation 5 → 225px** (the input and pipeline `@napi-rs/image`'s benchmark uses)
 
 | Library                                                  | WebP q75 | JPEG q75 | AVIF q70 |
 | -------------------------------------------------------- | -------: | -------: | -------: |
-| sharp                                                    |      165 |      245 |     14.6 |
-| `@napi-rs/image`                                         |      256 |      357 |     25.6 |
-| `Bun.Image`                                              |      561 |     3007 |        — |
-| `@next/safe-image-optimization`                          |      202 |      294 |        — |
-| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      251 |      364 |        — |
+| sharp                                                    |      181 |      287 |     15.0 |
+| `@napi-rs/image`                                         |      264 |      358 |     26.6 |
+| `Bun.Image`                                              |      573 |     3018 |        — |
+| `@next/safe-image-optimization`                          |      331 |      657 |     25.8 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      426 |      919 |     27.6 |
 
 **3000x2000 JPEG → 640px**
 
 | Library                                                  | WebP q75 | JPEG q75 | AVIF q70 |
 | -------------------------------------------------------- | -------: | -------: | -------: |
-| sharp                                                    |     56.6 |     84.6 |      4.6 |
-| `@napi-rs/image`                                         |     25.8 |     29.0 |      8.1 |
-| `Bun.Image`                                              |      107 |      244 |        — |
-| `@next/safe-image-optimization`                          |     24.1 |     26.9 |        — |
-| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |     26.7 |     29.5 |        — |
+| sharp                                                    |     58.1 |     86.0 |      4.6 |
+| `@napi-rs/image`                                         |     26.2 |     29.3 |      8.0 |
+| `Bun.Image`                                              |      112 |      243 |        — |
+| `@next/safe-image-optimization`                          |     72.4 |      101 |     10.0 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |     79.9 |      119 |     10.5 |
 
-And with only one image at a time, as latency per image in milliseconds (one run):
+**3000x2000 JPEG → 256px thumbnail**
 
-| Library                                                  | small WebP | small JPEG | large WebP | large JPEG |
-| -------------------------------------------------------- | ---------: | ---------: | ---------: | ---------: |
-| sharp                                                    |       19.6 |       13.0 |       75.2 |       46.7 |
-| `@napi-rs/image`                                         |       18.0 |       13.9 |      172.3 |      156.4 |
-| `Bun.Image`                                              |        7.7 |        1.4 |       41.1 |       18.2 |
-| `@next/safe-image-optimization`                          |       19.4 |       12.8 |      169.5 |      151.8 |
-| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |       16.1 |       10.5 |      151.7 |      132.3 |
+| Library                                                  | WebP q75 | JPEG q75 | AVIF q70 |
+| -------------------------------------------------------- | -------: | -------: | -------: |
+| sharp                                                    |      176 |      226 |     21.4 |
+| `@napi-rs/image`                                         |     28.9 |     30.1 |     17.0 |
+| `Bun.Image`                                              |      280 |      377 |        — |
+| `@next/safe-image-optimization`                          |      212 |      268 |     36.0 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |      249 |      312 |     38.9 |
+
+And with only one image at a time, as latency per image in milliseconds:
+
+| Library                                                  | small WebP | small JPEG | large WebP | large JPEG | thumbnail WebP | thumbnail JPEG |
+| -------------------------------------------------------- | ---------: | ---------: | ---------: | ---------: | -------------: | -------------: |
+| sharp                                                    |       17.8 |       11.4 |       67.7 |       40.0 |           22.0 |           15.0 |
+| `@napi-rs/image`                                         |       17.2 |       12.6 |      154.9 |      138.2 |          160.8 |          141.9 |
+| `Bun.Image`                                              |        7.1 |        1.2 |       37.0 |       16.4 |           15.4 |           11.3 |
+| `@next/safe-image-optimization`                          |       10.9 |        5.4 |       57.3 |       36.8 |           18.4 |           14.1 |
+| `@next/safe-image-optimization (replaceWorkerAfter: 64)` |        9.2 |        3.8 |       49.6 |       33.1 |           17.8 |           13.0 |
 
 What stands out:
 
-- **On the small image, the isolation is close to free.** `@next/safe-image-optimization` is faster than sharp (1.17x for WebP, 1.18x for JPEG) and within 20% of `@napi-rs/image`, which decodes and encodes in the Node.js process. Reusing workers closes the rest of that gap and makes it the fastest of the four Node.js entries for JPEG.
-- **Replacing a worker after every image costs 12-28% of throughput here** (the gap between the two `@next/safe-image-optimization` rows; 10-24% in the Bun run). With one image at a time it shows up as about 1.5-2.5 ms of extra latency per image, which is a fixed cost, so it matters less the larger the image is.
-- **On the large JPEG input, sharp is 2.1-3.1x faster than both Rust libraries**, and `@next/safe-image-optimization` tracks `@napi-rs/image` within a few percent. That points at decoding rather than at the worker protocol: libvips decodes a JPEG at a reduced DCT scale when the output is going to be much smaller, so it never decodes the full 6 megapixels. See [future work](../../docs/future-work.md).
-- **`Bun.Image` is the fastest entry in every suite it can run** — 1.9x to 3.4x sharp on three of the four WebP and JPEG pipelines, and 12x on the small JPEG one, where a fixed per-image cost is most of what the others are paying (1.4 ms an image against sharp's 13.0 ms with one in flight). It decodes a JPEG at a reduced DCT scale like libvips, encodes with the same libjpeg-turbo and libwebp as sharp, and does very little around them. It also decodes in the application's own process, which is what `@next/safe-image-optimization` gives up throughput to avoid.
-- **Quality numbers are not comparable across encoders.** At `quality: 70`, `@napi-rs/image` produced a 13.0 kB AVIF and sharp a 22.2 kB one from the same input, and at `quality: 75`, `@napi-rs/image`'s mozjpeg produced 39.1 kB against 24.0 kB for both sharp and this library. Encoding speed and file size trade against each other, so the slower encoder in a row may simply be doing more.
-- **AVIF, which neither this library nor `Bun.Image` on Linux can produce, is the slowest output by a wide margin** — 15-25 images per second on the small input against 179-263 for WebP.
+- **`@next/safe-image-optimization` is the fastest of the four Node.js entries in every suite, even replacing a worker after every image.** It's 1.9x (WebP) and 2.3x (JPEG) sharp's throughput on the small input, 1.2x on the large one, and 1.14-1.26x on the thumbnail, and 1.3-1.7x `@napi-rs/image`'s on the small input. With one image at a time, it's also faster than sharp in all six pipelines, though only by 0.5-1.6 ms on the thumbnail.
+- **Shrink-on-load is most of the gap on large inputs.** `@napi-rs/image` always decodes the full 6 megapixels, so it manages 26-29 images per second on both the 640px and 256px outputs. `@next/safe-image-optimization` decodes the same JPEG at 1/2 and 1/8 (sharp's factors), and is 2.7-3.8x faster on the large input and 7.8-9.0x on the thumbnail. Its reduced IDCT is still scalar (see [future work](../../docs/future-work.md)), so sharp gains more from it than this library does.
+- **Replacing a worker after every image costs 18-35% of WebP and JPEG throughput on the small input** (the gap between the two `@next/safe-image-optimization` rows; 22-29% in the Bun run), 9-15% on the larger ones, and 3-8% for AVIF, where encoding dominates. With one image at a time it's about 1-4 ms of extra latency per image (once 7.7 ms, in the Bun run), a fixed cost that matters less the larger the image.
+- **AVIF is now comparable.** With libavif and libaom, `@next/safe-image-optimization` matches `@napi-rs/image` on the small input (26.6 against 26.7 images per second), and is faster than every other entry on the large input and the thumbnail (10.3 and 36.7, against sharp's 4.7 and 21.3). AVIF is still the slowest output by far: about 11-12x slower than WebP on the small input, for every library.
+- **`Bun.Image` is the fastest entry in every WebP and JPEG suite** — 1.3-1.7x `@next/safe-image-optimization` for WebP, 1.4x for the JPEG thumbnail, 2.4x for the large JPEG, and 4.6x for the small JPEG, where its fixed per-image cost (1.2 ms an image with one in flight) is lowest. It decodes with libjpeg-turbo's SIMD shrink-on-load, encodes with the same libjpeg-turbo and libwebp as sharp, and does very little around them. It also decodes in the application's own process, which is what `@next/safe-image-optimization` gives up throughput to avoid.
+- **Quality numbers are not comparable across encoders.** At `quality: 70`, sharp produced a 22.2 kB AVIF from the large input, against 13.0 kB for `@napi-rs/image` and 13.1 kB for this library, and at `quality: 75`, `@napi-rs/image`'s mozjpeg produced 39.1 kB against 24.0 kB for sharp and 23.9 kB for this library. Encoding speed and file size trade against each other, so the slower encoder in a row may simply be doing more.

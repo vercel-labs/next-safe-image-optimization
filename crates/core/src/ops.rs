@@ -58,10 +58,11 @@ fn resolve_shrink(
 }
 
 /// How much an image of this size will shrink on its least-shrunk axis (sharp's `ResolveShrink`, as
-/// a single factor: greater than one reduces it, and 1 if it isn't resized). Decoders that can
-/// produce a smaller image directly use this to do part of the resize while decoding, so that
-/// [`resize`] only has the rest left to do (if anything): vector images (SVG) are rendered at
-/// `1 / shrink`, like sharp, and JPEGs are decoded with a reduced IDCT (see `decode/jpeg.rs`).
+/// a single factor: greater than one reduces it, less than one enlarges it, and 1 if it isn't
+/// resized). Decoders that can produce a scaled image directly use this to do part of the resize
+/// while decoding, so that [`resize`] only has the rest left to do (if anything): vector images
+/// (SVG) are rendered at `1 / shrink`, like sharp, and JPEGs are decoded with a reduced IDCT (see
+/// `decode/jpeg.rs`).
 pub fn load_shrink((width, height): (u32, u32), spec: &ResizeSpec, transform: Transform) -> f64 {
     let targets = transform.input_dims((spec.width, spec.height));
     if targets == (None, None) {
@@ -93,12 +94,16 @@ fn crop_dim(dim: u32, target: Option<u32>, shrink: f64) -> (f64, u32) {
     }
 }
 
-/// A JPEG decoded with a reduced IDCT (see `decode/jpeg.rs`): its pixels are the input's at
-/// `ratio`, rounded up, so it's resized as if it were still `width`x`height`.
+/// Metadata for a JPEG decoded with a reduced IDCT (see `decode/jpeg.rs`): the decoded image has
+/// dimensions `ceil(width * ratio)` by `ceil(height * ratio)`, and [`resize`] computes the output
+/// size and crop from the full dimensions before mapping the crop onto the reduced pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct Reduced {
+    /// Full (unreduced) coded width of the input.
     pub width: u32,
+    /// Full (unreduced) coded height of the input.
     pub height: u32,
+    /// Exact reduced-IDCT scale ratio (`1/2`, `1/4`, or `1/8`).
     pub ratio: f64,
 }
 

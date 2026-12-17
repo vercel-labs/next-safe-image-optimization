@@ -106,8 +106,8 @@ interface FixtureSpec {
 /**
  * `small` is the input from [@napi-rs/image's benchmark]: a 600x450 JPEG with EXIF orientation 5,
  * resized to 225. `large` is closer to an image a user would upload. `thumbnail` is the same image
- * as `large`, resized to a thumbnail: it shrinks by more than 8x, so it's the only input that
- * `@next/safe-image-optimization` decodes at a reduced size (1/4, see `crates/core/src/decode/jpeg.rs`).
+ * as `large`, resized to a thumbnail. `@next/safe-image-optimization` decodes `large` at 1/2 and
+ * `thumbnail` at 1/8, like sharp (see `crates/core/src/decode/jpeg.rs`).
  *
  * [@napi-rs/image's benchmark]: https://github.com/Brooooooklyn/Image/blob/main/bench/bench.mjs
  */

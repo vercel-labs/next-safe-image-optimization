@@ -162,6 +162,7 @@ pub fn decode(
     match open(input, limits)? {
         InputFormat::Svg => {
             let svg = Svg::parse(input, limits)?;
+            // Vector images have no EXIF orientation, so only explicit rotation applies.
             let image = svg.render(
                 1.0 / load_shrink(svg.width, svg.height, Orientation::NoTransforms),
                 limits,

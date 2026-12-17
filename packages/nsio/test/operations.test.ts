@@ -106,6 +106,74 @@ describe('resize matches sharp', () => {
   })
 })
 
+// JPEGs are decoded with a reduced IDCT at 1/4 from a 5x shrink and 1/8 from 9x (`decode/jpeg.rs`).
+// Odd sizes aren't multiples of the reduced size, so the output size must still be computed from
+// the full size, like sharp's. sharp decodes at 1/2 from 3x and we don't, so those stay full size.
+describe('reduced-IDCT JPEG decoding matches sharp', () => {
+  const cases: [string, number, number, number | undefined, number | undefined][] = [
+    ['full size', 1001, 667, 335, undefined],
+    ['full size (sharp: 1/2)', 1001, 667, 333, undefined],
+    ['full size (sharp: 1/2, halved)', 1600, 1200, 300, 300],
+    ['1/4', 1001, 667, 150, undefined],
+    ['1/4 (halved)', 2003, 1001, 120, 120],
+    ['1/8', 1600, 1200, 100, 100],
+    ['1/8', 1200, 800, undefined, 37],
+  ]
+  const encodings = {
+    '4:2:0': (image: ReturnType<typeof fromRaw>) => image.jpeg({ quality: 90 }),
+    '4:4:4': (image: ReturnType<typeof fromRaw>) =>
+      image.jpeg({ quality: 90, chromaSubsampling: '4:4:4' }),
+    progressive: (image: ReturnType<typeof fromRaw>) =>
+      image.jpeg({ quality: 90, progressive: true }),
+    grayscale: (image: ReturnType<typeof fromRaw>) =>
+      image.toColourspace('b-w').jpeg({ quality: 90 }),
+  }
+  for (const [ratio, inWidth, inHeight, width, height] of cases) {
+    for (const [encoding, encode] of Object.entries(encodings)) {
+      test(`${ratio}: ${inWidth}x${inHeight} -> ${width}x${height}, ${encoding}`, async () => {
+        const input = await encode(fromRaw(pattern(inWidth, inHeight))).toBuffer()
+        const ours = await pool
+          .prepare(input)
+          .resize({ width, height })
+          .png()
+          .toBuffer({ resolveWithObject: true })
+        const theirs = await sharp(input)
+          .resize({ width, height })
+          .png()
+          .toBuffer({ resolveWithObject: true })
+        assert.deepEqual(
+          [ours.info.width, ours.info.height],
+          [theirs.info.width, theirs.info.height],
+        )
+        await assertSimilar(ours.data, theirs.data, 4)
+      })
+    }
+  }
+
+  // The shrink depends on which input axis the target maps to after auto-orientation.
+  for (const orientation of [1, 5, 6, 8]) {
+    test(`auto-orients EXIF orientation ${orientation}`, async () => {
+      const input = await fromRaw(pattern(1200, 800))
+        .withMetadata({ orientation })
+        .jpeg({ quality: 90 })
+        .toBuffer()
+      const ours = await pool
+        .prepare(input)
+        .autoOrient()
+        .resize({ width: 150 })
+        .png()
+        .toBuffer({ resolveWithObject: true })
+      const theirs = await sharp(input)
+        .rotate()
+        .resize({ width: 150 })
+        .png()
+        .toBuffer({ resolveWithObject: true })
+      assert.deepEqual([ours.info.width, ours.info.height], [theirs.info.width, theirs.info.height])
+      await assertSimilar(ours.data, theirs.data, 4)
+    })
+  }
+})
+
 describe('orientation matches sharp', () => {
   for (let orientation = 1; orientation <= 8; orientation++) {
     test(`auto-orients EXIF orientation ${orientation}`, async () => {

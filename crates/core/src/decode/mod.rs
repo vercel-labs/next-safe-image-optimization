@@ -1,5 +1,6 @@
 //! Decoders. `image` detects the format from its magic bytes (never file extensions or content
-//! types). Raster formats are decoded with `image`'s decoders, except AVIF (see `avif.rs`).
+//! types). Raster formats are decoded with `image`'s decoders, except AVIF (see `avif.rs`), and
+//! JPEGs that are about to be shrunk, which are decoded at a reduced size (see `jpeg.rs`).
 //! Anything else that looks like an SVG is rendered with resvg (see `svg.rs`).
 //!
 //! The worker's memory limits and the caller's timeout bound what decoders can do, so the only
@@ -7,6 +8,7 @@
 
 mod avif;
 mod gif;
+mod jpeg;
 mod svg;
 
 use std::io::Cursor;
@@ -26,6 +28,7 @@ use crate::decode::avif::AvifDecoder;
 use crate::decode::svg::Svg;
 use crate::error::{Error, Result};
 use crate::limits::{Animated, Limits};
+use crate::ops::Reduced;
 
 #[typeshare]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -100,6 +103,9 @@ pub struct Decoded {
     pub header: Header,
     /// Always 8 bits per channel (see [`normalize`]).
     pub image: DynamicImage,
+    /// Set if `image` is smaller than the input (`header`'s size), because a JPEG was decoded with
+    /// a reduced IDCT. Resizing must use it (see [`crate::ops::resize`]).
+    pub reduced: Option<Reduced>,
 }
 
 /// Registers our AVIF detection hook with `image` (hooks are global, so once per process).
@@ -140,30 +146,59 @@ fn detect(input: &[u8]) -> Result<InputFormat> {
 pub fn header(input: &[u8], limits: &Limits) -> Result<Header> {
     match open(input, limits)? {
         InputFormat::Svg => Ok(Svg::parse(input, limits)?.header()),
-        format => Ok(run(input, format, limits, false)?.0),
+        format => Ok(raster_header(input, format, limits)?.0),
     }
 }
 
-/// `vector_scale` is called with the natural size of a vector image (SVG), and returns the scale
-/// to render it at.
+/// `load_shrink` is called with the input's size (an SVG's natural size) and EXIF orientation (none
+/// for SVG), and returns how much the image will shrink on its least-shrunk axis (see
+/// [`crate::ops::load_shrink`]). SVGs are rendered at `1 / shrink`, and JPEGs that will shrink
+/// enough are decoded at a reduced size.
 pub fn decode(
     input: &[u8],
     limits: &Limits,
-    vector_scale: impl FnOnce(u32, u32) -> f64,
+    load_shrink: impl FnOnce(u32, u32, Orientation) -> f64,
 ) -> Result<Decoded> {
     match open(input, limits)? {
         InputFormat::Svg => {
             let svg = Svg::parse(input, limits)?;
-            let image = svg.render(vector_scale(svg.width, svg.height), limits)?;
+            // Vector images have no EXIF orientation, so only explicit rotation applies.
+            let image = svg.render(
+                1.0 / load_shrink(svg.width, svg.height, Orientation::NoTransforms),
+                limits,
+            )?;
             Ok(Decoded {
                 header: svg.header(),
                 image,
+                reduced: None,
             })
         }
         format => {
-            let (header, image) = run(input, format, limits, true)?;
-            let image = normalize(image.expect("pixels were requested"));
-            Ok(Decoded { header, image })
+            let (header, decoder) = raster_header(input, format, limits)?;
+            if format == InputFormat::Jpeg
+                && let Some(scale) =
+                    jpeg::choose_scale(load_shrink(header.width, header.height, header.orientation))
+                && let Some(image) = jpeg::decode_scaled(input, scale)?
+            {
+                let reduced = Reduced {
+                    width: header.width,
+                    height: header.height,
+                    ratio: jpeg::ratio(scale),
+                };
+                return Ok(Decoded {
+                    header,
+                    image,
+                    reduced: Some(reduced),
+                });
+            }
+            // For animations, this is the first frame.
+            let image = DynamicImage::from_decoder(decoder)?;
+            let image = normalize(drop_opaque_gif_alpha(format, image));
+            Ok(Decoded {
+                header,
+                image,
+                reduced: None,
+            })
         }
     }
 }
@@ -213,12 +248,12 @@ fn raster_decoder<'a>(
     Ok(decoder)
 }
 
-fn run(
-    input: &[u8],
+/// Reads the header, and checks the pixel limit, returning the decoder to decode the pixels with.
+fn raster_header<'a>(
+    input: &'a [u8],
     format: InputFormat,
     limits: &Limits,
-    pixels: bool,
-) -> Result<(Header, Option<DynamicImage>)> {
+) -> Result<(Header, Box<dyn ImageDecoder + 'a>)> {
     let mut decoder = raster_decoder(input, format, limits)?;
     let (width, height) = decoder.dimensions();
     limits.check_input_pixels(width, height)?;
@@ -230,13 +265,7 @@ fn run(
         orientation: decoder.orientation()?,
         icc_profile: decoder.icc_profile()?,
     };
-    if !pixels {
-        return Ok((header, None));
-    }
-
-    // For animations, this is the first frame.
-    let image = DynamicImage::from_decoder(decoder)?;
-    Ok((header, Some(drop_opaque_gif_alpha(format, image))))
+    Ok((header, decoder))
 }
 
 /// GIF frames always decode as RGBA. Drop the alpha channel if the frame turned out to be opaque,

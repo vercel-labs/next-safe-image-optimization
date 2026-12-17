@@ -57,10 +57,13 @@ fn resolve_shrink(
     (shrink.min(width), shrink.min(height))
 }
 
-/// The scale to render a vector image at, given its natural size. Like sharp, this is the common
-/// part of both axes' shrink factors, so that [`resize`] only has the rest left to do (if
-/// anything).
-pub fn vector_scale((width, height): (u32, u32), spec: &ResizeSpec, transform: Transform) -> f64 {
+/// How much an image of this size will shrink on its least-shrunk axis (sharp's `ResolveShrink`, as
+/// a single factor: greater than one reduces it, less than one enlarges it, and 1 if it isn't
+/// resized). Decoders that can produce a scaled image directly use this to do part of the resize
+/// while decoding, so that [`resize`] only has the rest left to do (if anything): vector images
+/// (SVG) are rendered at `1 / shrink`, like sharp, and JPEGs are decoded with a reduced IDCT (see
+/// `decode/jpeg.rs`).
+pub fn load_shrink((width, height): (u32, u32), spec: &ResizeSpec, transform: Transform) -> f64 {
     let targets = transform.input_dims((spec.width, spec.height));
     if targets == (None, None) {
         return 1.0;
@@ -71,7 +74,7 @@ pub fn vector_scale((width, height): (u32, u32), spec: &ResizeSpec, transform: T
         spec.without_enlargement,
         spec.without_reduction,
     );
-    1.0 / hshrink.min(vshrink)
+    hshrink.min(vshrink)
 }
 
 fn scaled_dim(dim: u32, shrink: f64) -> f64 {
@@ -91,17 +94,35 @@ fn crop_dim(dim: u32, target: Option<u32>, shrink: f64) -> (f64, u32) {
     }
 }
 
+/// Metadata for a JPEG decoded with a reduced IDCT (see `decode/jpeg.rs`): the decoded image has
+/// dimensions `ceil(width * ratio)` by `ceil(height * ratio)`, and [`resize`] computes the output
+/// size and crop from the full dimensions before mapping the crop onto the reduced pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Reduced {
+    /// Full (unreduced) coded width of the input.
+    pub width: u32,
+    /// Full (unreduced) coded height of the input.
+    pub height: u32,
+    /// Exact reduced-IDCT scale ratio (`1/2`, `1/4`, or `1/8`).
+    pub ratio: f64,
+}
+
 /// Resizes in the input frame, where `transform` is the rotation that will be applied afterwards.
 /// The crop is centered, so it's the same in either frame.
+///
+/// With `reduced`, the output size and crop are computed from the full size, exactly as if the
+/// image had been decoded at full size (so the output's dimensions don't depend on the reduced
+/// size's rounding), and the crop is then mapped onto the reduced pixels.
 pub fn resize(
     img: DynamicImage,
+    reduced: Option<Reduced>,
     spec: &ResizeSpec,
     transform: Transform,
     limits: &Limits,
 ) -> Result<DynamicImage> {
-    let (width, height) = (img.width(), img.height());
+    let (width, height) = reduced.map_or((img.width(), img.height()), |r| (r.width, r.height));
     let (target_width, target_height) = transform.input_dims((spec.width, spec.height));
-    if target_width.is_none() && target_height.is_none() {
+    if reduced.is_none() && target_width.is_none() && target_height.is_none() {
         return Ok(img);
     }
     let (hshrink, vshrink) = resolve_shrink(
@@ -122,9 +143,21 @@ pub fn resize(
         crop_width,
         crop_height,
     );
-    if crop == (0, 0, width, height) && (out_width, out_height) == (width, height) {
-        return Ok(img);
-    }
+    let ratio = match reduced {
+        Some(reduced) => reduced.ratio,
+        None if crop == (0, 0, width, height) && (out_width, out_height) == (width, height) => {
+            return Ok(img);
+        }
+        None => 1.0,
+    };
+    // The reduced image covers at least `ratio` of the full size on each axis (it's rounded up),
+    // so the scaled crop is always inside it.
+    let crop = (
+        f64::from(crop.0) * ratio,
+        f64::from(crop.1) * ratio,
+        f64::from(crop.2) * ratio,
+        f64::from(crop.3) * ratio,
+    );
     // The memory limit bounds fast_image_resize's buffers (the worker exits if they exceed it).
     resample(img, crop, out_width, out_height, spec.kernel)
 }
@@ -133,7 +166,7 @@ pub fn resize(
 /// bleed color into their neighbors.
 fn resample(
     img: DynamicImage,
-    crop: (u32, u32, u32, u32),
+    crop: (f64, f64, f64, f64),
     width: u32,
     height: u32,
     kernel: Kernel,
@@ -153,12 +186,7 @@ fn resample(
         Kernel::Lanczos3 => ResizeAlg::Convolution(FilterType::Lanczos3),
     };
     let options = ResizeOptions::new()
-        .crop(
-            f64::from(x),
-            f64::from(y),
-            f64::from(crop_width),
-            f64::from(crop_height),
-        )
+        .crop(x, y, crop_width, crop_height)
         .resize_alg(filter)
         .use_alpha(true);
     Resizer::new()
@@ -202,8 +230,57 @@ mod tests {
     #[test]
     fn cover_crops_centered() {
         let img: DynamicImage = GrayImage::from_fn(4, 2, |x, _| image::Luma([x as u8])).into();
-        let out = resize(img, &spec(2, 2), Transform::IDENTITY, &Limits::default()).unwrap();
+        let out = resize(
+            img,
+            None,
+            &spec(2, 2),
+            Transform::IDENTITY,
+            &Limits::default(),
+        )
+        .unwrap();
         assert_eq!(out.as_bytes(), &[1, 2, 1, 2]);
+    }
+
+    #[test]
+    fn reduced_uses_the_full_size() {
+        // A 1001x667 image at 1/8 is 126x84 (rounded up), whose aspect ratio is a little different.
+        // The output and crop are the full size's, mapped onto the reduced pixels.
+        let img: DynamicImage = GrayImage::from_fn(126, 84, |x, _| image::Luma([x as u8])).into();
+        let reduced = Reduced {
+            width: 1001,
+            height: 667,
+            ratio: 0.125,
+        };
+        let mut spec = spec(100, 100);
+        spec.kernel = Kernel::Linear;
+        let out = resize(
+            img,
+            Some(reduced),
+            &spec,
+            Transform::IDENTITY,
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!((out.width(), out.height()), (100, 100));
+        // The centered 667x667 crop starts at x = 167 (20.875 at 1/8), so the first output column
+        // averages reduced columns around 21.
+        let first = out.as_bytes()[0];
+        assert!((20..=22).contains(&first), "{first}");
+
+        // Without a crop, it's the same size a full-size decode would resize to.
+        let img: DynamicImage = GrayImage::new(126, 84).into();
+        spec.height = None;
+        spec.width = Some(37);
+        let out = resize(
+            img,
+            Some(reduced),
+            &spec,
+            Transform::IDENTITY,
+            &Limits::default(),
+        )
+        .unwrap();
+        // 667 / (1001 / 37) = 24.65.
+        assert_eq!((out.width(), out.height()), (37, 25));
     }
 
     #[test]
@@ -216,7 +293,7 @@ mod tests {
         let mut spec = spec(1, 1);
         spec.height = None;
         spec.kernel = Kernel::Linear;
-        let out = resize(img, &spec, Transform::IDENTITY, &Limits::default()).unwrap();
+        let out = resize(img, None, &spec, Transform::IDENTITY, &Limits::default()).unwrap();
         // Half transparent, and still black.
         assert_eq!(out.as_bytes(), &[0, 128]);
     }

@@ -132,15 +132,17 @@ async function bunEncodesAvif(Image: BunImageConstructor): Promise<boolean> {
  * worker after every image, so a bug in a decoder can't leak one image into the next. Both
  * settings are measured, because the difference is the price of that guarantee.
  */
-function nsioLibrary(maxWorkers: number, replaceWorkerAfter: number): Library {
+async function nsioLibrary(maxWorkers: number, replaceWorkerAfter: number): Promise<Library> {
   const pool = new Pool({ maxWorkers, replaceWorkerAfter })
+  // AVIF output needs the system's libavif (with libaom), so the row only appears where the workers
+  // can load it (see docs/avif.md).
+  const { avif } = await pool.outputFormats()
   return {
     name:
       replaceWorkerAfter === 1
         ? '@next/safe-image-optimization'
         : `@next/safe-image-optimization (replaceWorkerAfter: ${replaceWorkerAfter})`,
-    // No AVIF encoder: it only decodes AVIF.
-    supports: (format) => format !== 'avif',
+    supports: (format) => format !== 'avif' || avif.supported,
     run: ({ input, width, format }) => {
       const pipeline = pool.prepare(input).timeoutMs(TIMEOUT_MS).autoOrient().resize({ width })
       switch (format) {
@@ -149,7 +151,7 @@ function nsioLibrary(maxWorkers: number, replaceWorkerAfter: number): Library {
         case 'jpeg':
           return pipeline.jpeg({ quality: QUALITY.jpeg }).toBuffer()
         case 'avif':
-          throw new Error('unreachable: AVIF output is unsupported')
+          return pipeline.avif({ quality: QUALITY.avif, chromaSubsampling: '4:2:0' }).toBuffer()
       }
     },
     close: () => pool.destroy(),
@@ -169,6 +171,6 @@ export async function libraries(concurrency: number): Promise<Library[]> {
       all.push(bunImageLibrary(Image, await bunEncodesAvif(Image)))
     }
   }
-  all.push(nsioLibrary(concurrency, 1), nsioLibrary(concurrency, 64))
+  all.push(await nsioLibrary(concurrency, 1), await nsioLibrary(concurrency, 64))
   return all
 }

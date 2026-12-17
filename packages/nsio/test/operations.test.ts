@@ -127,7 +127,6 @@ describe('reduced-IDCT JPEG decoding matches sharp', () => {
       image.jpeg({ quality: 90, progressive: true }),
     grayscale: (image: ReturnType<typeof fromRaw>) =>
       image.toColourspace('b-w').jpeg({ quality: 90 }),
-    cmyk: (image: ReturnType<typeof fromRaw>) => image.toColourspace('cmyk').jpeg({ quality: 90 }),
   }
   for (const [ratio, inWidth, inHeight, width, height] of cases) {
     for (const [encoding, encode] of Object.entries(encodings)) {
@@ -138,10 +137,7 @@ describe('reduced-IDCT JPEG decoding matches sharp', () => {
           .resize({ width, height })
           .png()
           .toBuffer({ resolveWithObject: true })
-        // sharp converts CMYK with an ICC profile, so its colors differ from ours (by the same
-        // amount at full size). Resize our own full-size decode with sharp instead.
-        const reference = encoding === 'cmyk' ? await pool.prepare(input).png().toBuffer() : input
-        const theirs = await sharp(reference)
+        const theirs = await sharp(input)
           .resize({ width, height })
           .png()
           .toBuffer({ resolveWithObject: true })

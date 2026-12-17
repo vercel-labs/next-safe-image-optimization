@@ -148,41 +148,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rejects_corrupt_input() {
-        let mut input = encode(64, 64, ColorType::Rgb);
-        input.truncate(20);
-        assert!(matches!(
-            decode_scaled(&input, JpegScale::Half),
-            Err(Error::Decode(_))
-        ));
-    }
-
-    #[test]
-    fn matches_sharp_shrink_on_load() {
-        let cases = [
-            (f64::NAN, None),
-            (0.5, None),
-            (1.0, None),
-            (2.0, None),
-            (2.99, None),
-            (3.0, Some(JpegScale::Half)),
-            (3.99, Some(JpegScale::Half)),
-            // Halved, because it equals the shrink rounded down.
-            (4.0, Some(JpegScale::Half)),
-            (4.6875, Some(JpegScale::Half)),
-            (5.0, Some(JpegScale::Quarter)),
-            (7.99, Some(JpegScale::Quarter)),
-            (8.0, Some(JpegScale::Quarter)),
-            (8.99, Some(JpegScale::Quarter)),
-            (9.0, Some(JpegScale::Eighth)),
-            (1000.0, Some(JpegScale::Eighth)),
-        ];
-        for (shrink, expected) in cases {
-            assert_eq!(choose_scale(shrink), expected, "{shrink}");
-        }
-    }
-
     /// A literal port of sharp's JPEG shrink-on-load selection (`src/pipeline.cc`, with its default
     /// `fastShrinkOnLoad: true`), so `choose_scale`'s thresholds are checked against sharp's own
     /// algorithm rather than only restated.

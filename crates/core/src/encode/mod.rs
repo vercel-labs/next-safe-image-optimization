@@ -7,6 +7,8 @@ mod jpeg;
 mod png;
 mod webp;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use typeshare_annotation::typeshare;
@@ -18,6 +20,18 @@ pub use self::png::PngSpec;
 pub use self::webp::WebpSpec;
 use crate::error::{Error, Result};
 use crate::limits::Limits;
+
+static THREADS_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Lets encoders start threads (the `allowThreads` pool option). Otherwise, requests for them are
+/// rejected. The native worker calls this at startup, and relaxes its seccomp filters to match.
+pub fn allow_threads() {
+    THREADS_ALLOWED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn threads_allowed() -> bool {
+    THREADS_ALLOWED.load(Ordering::Relaxed)
+}
 
 #[typeshare]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

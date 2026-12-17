@@ -34,6 +34,8 @@ export interface NativeOptions extends WorkerPoolOptions {
   inheritStderr?: boolean
   /** Where workers load libavif from, for AVIF output (see `Pool.outputFormats()`). */
   libavif?: LibavifOptions
+  /** Let encoders start threads (the `allowThreads` pool option). Default: `false`. */
+  allowThreads?: boolean
 }
 
 export interface LibavifOptions {
@@ -193,6 +195,7 @@ function start(options: NativeOptions, forkServer: boolean): Promise<Started | W
     String(memoryLimit),
     ...(forkServer ? ['--fork-server'] : []),
     ...libavifArgs(options.libavif),
+    ...(options.allowThreads ? ['--allow-threads'] : []),
   ]
   const stderr = options.inheritStderr ? 'inherit' : 'ignore'
   let child: ChildProcess

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -347,6 +347,115 @@ describe('pool', () => {
       assert.throws(() => new Pool({ limitMemoryBytes: limitMemoryBytes as never }), TypeError)
     }
     new Pool({ limitMemoryBytes: 0 })
+  })
+})
+
+describe('allowThreads', () => {
+  test('options are validated', async () => {
+    assert.throws(() => new Pool({ allowThreads: 1 as never }), TypeError)
+    const prepare = (pool = defaultPool()) => pool.prepare(new Uint8Array(1))
+    for (const threads of [0, 1.5, '2']) {
+      assert.throws(() => prepare().avif({ threads: threads as never }), TypeError)
+    }
+    assert.throws(() => prepare().webp({ extraThread: 1 as never }), TypeError)
+    // Not without `allowThreads`.
+    assert.throws(() => prepare().avif({ threads: 2 }), TypeError)
+    assert.throws(() => prepare().webp({ extraThread: true }), TypeError)
+    prepare().avif({ threads: 1 })
+    prepare().webp({ extraThread: false })
+    const threaded = new Pool({ allowThreads: true })
+    prepare(threaded).avif({ threads: 64 })
+    prepare(threaded).webp({ extraThread: true })
+    // The worker checks the maximum.
+    await assert.rejects(
+      prepare(threaded).avif({ threads: 65 }).toBuffer(),
+      (err: Error & { code?: string }) =>
+        err instanceof TypeError && err.code === 'ERR_INVALID_OPTIONS',
+    )
+  })
+
+  test('defaults, and the CPU time limit', async () => {
+    let received: { webp?: object; avif?: object; limits?: { cpuTimeoutMs?: number } } = {}
+    const pool = (allowThreads: boolean) => {
+      const pool = new Pool({ allowThreads, replaceWorkerAfter: 1 })
+      ;(pool as unknown as InternalPool).run = (_input, _kind, options) => {
+        received = options
+        return Promise.resolve({ format: 'webp', width: 1, height: 1, channels: 3 })
+      }
+      return pool
+    }
+    const run = async (pipeline: { toBuffer(): Promise<unknown> }) => {
+      await pipeline.toBuffer()
+      return received
+    }
+    const cpus = availableParallelism()
+    const threads = Math.min(4, Math.max(1, Math.floor(cpus / 2)))
+    const extraThread = cpus >= 4
+
+    const on = pool(true)
+    const input = new Uint8Array(1)
+    let options = await run(on.prepare(input).avif())
+    assert.deepEqual(options.avif, { threads })
+    assert.equal(options.limits?.cpuTimeoutMs, 7000 * threads)
+    options = await run(on.prepare(input).webp())
+    assert.deepEqual(options.webp, { extraThread })
+    assert.equal(options.limits?.cpuTimeoutMs, extraThread ? 14_000 : 7000)
+    options = await run(on.prepare(input).avif({ threads: 3 }).timeoutMs(1000))
+    assert.equal(options.limits?.cpuTimeoutMs, 3000)
+    options = await run(on.prepare(input).avif({ threads: 3 }).cpuTimeoutMs(1000))
+    assert.equal(options.limits?.cpuTimeoutMs, 1000)
+    options = await run(on.prepare(input).png())
+    assert.equal(options.limits?.cpuTimeoutMs, 7000)
+
+    const off = pool(false)
+    options = await run(off.prepare(input).avif())
+    assert.deepEqual(options.avif, { threads: 1 })
+    assert.equal(options.limits?.cpuTimeoutMs, 7000)
+    options = await run(off.prepare(input).webp())
+    assert.deepEqual(options.webp, { extraThread: false })
+  })
+
+  test('encodes with threads', async () => {
+    const input = await fromRaw(noise(128, 128)).png().toBuffer()
+    const withAlpha = await fromRaw(pattern(128, 128, 4))
+      .png()
+      .toBuffer()
+    const pools = [new Pool({ allowThreads: true })]
+    if (backend === 'native' && process.platform !== 'win32') {
+      pools.push(new Pool({ allowThreads: true, forkServer: false }))
+    }
+    for (const pool of pools) {
+      for (const webp of [
+        { extraThread: true },
+        { extraThread: true, lossless: true, effort: 6, quality: 100 },
+      ]) {
+        for (const image of [input, withAlpha]) {
+          const { info } = await pool
+            .prepare(image)
+            .webp(webp)
+            .toBuffer({ resolveWithObject: true })
+          assert.equal(info.format, 'webp')
+        }
+      }
+      if ((await pool.outputFormats()).avif.supported) {
+        const { info } = await pool
+          .prepare(input)
+          .avif({ threads: 4, effort: 9 })
+          .toBuffer({ resolveWithObject: true })
+        assert.deepEqual([info.format, info.width], ['avif', 128])
+      }
+      await pool.close()
+    }
+  })
+
+  test('workers reject threads unless allowed', { skip: backend !== 'native' }, async () => {
+    // Bypasses the wrapper's check.
+    const pool = new Pool() as unknown as InternalPool
+    const input = await fromRaw(pattern(8, 8)).png().toBuffer()
+    await assert.rejects(
+      pool.run(input, 'transform', { format: 'webp', webp: { extraThread: true } }, {}),
+      /webp.extraThread requires the pool's allowThreads option/,
+    )
   })
 })
 

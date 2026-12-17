@@ -57,6 +57,9 @@ pub struct Options {
     /// Ignores `quality` and `subsampling`, and stores RGB without converting it to YUV (identity
     /// matrix coefficients).
     pub lossless: bool,
+    /// libavif's `maxThreads`. With more than 1, libavif also picks tiles (`autoTiling`), so that
+    /// libaom can use them.
+    pub threads: u8,
 }
 
 #[derive(Debug)]
@@ -169,7 +172,7 @@ mod native {
     }
 
     impl Avif {
-        /// Encodes a still image with libaom, on the calling thread.
+        /// Encodes a still image with libaom, on the calling thread and `options.threads - 1` more.
         pub fn encode(&self, image: &Image, options: &Options) -> Result<Vec<u8>, EncodeError> {
             let invalid = || EncodeError("invalid image dimensions".into());
             let row_bytes: u32 = image
@@ -258,8 +261,10 @@ mod native {
             unsafe {
                 let enc = &mut *encoder.0;
                 enc.codecChoice = sys::AVIF_CODEC_CHOICE_AOM;
-                // The worker is single-threaded (and its sandbox doesn't allow starting threads).
-                enc.maxThreads = 1;
+                enc.maxThreads = i32::from(options.threads.max(1));
+                if options.threads > 1 {
+                    enc.autoTiling = sys::AVIF_TRUE as sys::avifBool;
+                }
                 enc.speed = 9 - i32::from(options.effort.min(9));
                 enc.quality = quality;
                 enc.qualityAlpha = quality;
@@ -320,7 +325,7 @@ mod tests {
     fn encodes_every_layout() {
         let Some(avif) = avif() else { return };
         for layout in [Layout::Gray, Layout::GrayAlpha, Layout::Rgb, Layout::Rgba] {
-            for lossless in [false, true] {
+            for (lossless, threads) in [(false, 1), (true, 1), (false, 4)] {
                 let (width, height) = (17, 9);
                 let pixels: Vec<u8> = (0..width * height * layout.channels() as u32)
                     .map(|i| (i * 7) as u8)
@@ -336,6 +341,7 @@ mod tests {
                     effort: 9,
                     subsampling: Subsampling::Yuv420,
                     lossless,
+                    threads,
                 };
                 let data = avif.encode(&image, &options).unwrap();
                 assert_eq!(&data[4..12], b"ftypavif", "{layout:?}");
@@ -357,6 +363,7 @@ mod tests {
             effort: 4,
             subsampling: Subsampling::Yuv444,
             lossless: false,
+            threads: 1,
         };
         assert!(avif.encode(&image, &options).is_err());
     }

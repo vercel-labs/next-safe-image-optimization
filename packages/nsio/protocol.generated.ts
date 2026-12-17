@@ -12,6 +12,8 @@ export interface AvifOptions {
 	lossless?: boolean;
 	effort?: number;
 	chromaSubsampling?: `${ChromaSubsampling}`;
+	/** More than 1 requires `allowThreads`. */
+	threads?: number;
 }
 
 /** A serde-serializable version of [`nsio_avif_encode::LoadErrorReason`]. */
@@ -164,6 +166,8 @@ export interface WebpOptions {
 	nearLossless?: boolean;
 	smartSubsample?: boolean;
 	effort?: number;
+	/** Requires `allowThreads`. Ignored on wasm. */
+	extraThread?: boolean;
 }
 
 export interface TransformOptions {

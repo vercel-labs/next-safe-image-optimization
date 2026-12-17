@@ -9,7 +9,8 @@
 //!
 //! The flags are `--fork-server`, and where to load libavif from (for AVIF output), from
 //! environment variables that `native.ts` reads: `--disable-libavif`, `--disable-libavif-homebrew`
-//! (macOS), and `--libavif-path <path>`.
+//! (macOS), and `--libavif-path <path>`, and `--allow-threads` (the `allowThreads` pool option),
+//! which lets encoders start threads, and relaxes the seccomp filters to allow it.
 //!
 //! Requests arrive on stdin as `[u64 LE length][request]`, and responses are written to stdout,
 //! after `DECODED_FRAME` for transforms (see `nsio_core::protocol`). The worker handles one request
@@ -59,10 +60,12 @@ fn main() {
     let parent = number().and_then(|pid| u32::try_from(pid).ok());
     let memory_limit = number().unwrap_or(0);
     let mut fork_server = false;
+    let mut allow_threads = false;
     let mut avif = AvifSource::Default { homebrew: true };
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--fork-server") => fork_server = true,
+            Some("--allow-threads") => allow_threads = true,
             Some("--disable-libavif") => avif = AvifSource::Disabled,
             Some("--disable-libavif-homebrew") => {
                 if let AvifSource::Default { homebrew } = &mut avif {
@@ -86,6 +89,14 @@ fn main() {
     // elsewhere (or with the `force-count-allocations` feature, too), `ExitOnOom` does. Forked
     // workers inherit both.
     nsio_core::set_memory_limit(memory_limit);
+    if allow_threads {
+        nsio_core::allow_threads();
+        // Before forking, so forked workers inherit it.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if linux_sandbox::limit_thread_stacks().is_err() {
+            exit_immediately(EXIT_SANDBOX_FAILED);
+        }
+    }
     #[cfg(target_os = "linux")]
     if memory_limit > 0 && linux_sandbox::limit_process_memory(memory_limit).is_err() {
         exit_immediately(EXIT_SANDBOX_FAILED);
@@ -107,7 +118,8 @@ fn main() {
         )
     ))]
     let (filters, ignore_seccomp_failures) = (
-        linux_sandbox::compile_filters().unwrap_or_else(|_| exit_immediately(EXIT_SANDBOX_FAILED)),
+        linux_sandbox::compile_filters(allow_threads)
+            .unwrap_or_else(|_| exit_immediately(EXIT_SANDBOX_FAILED)),
         std::env::var_os("NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES")
             .is_some_and(|value| value == "1"),
     );

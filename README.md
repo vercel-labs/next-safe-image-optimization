@@ -128,6 +128,7 @@ Encodes as WebP using [libwebp].
 - **`nearLossless`**: Use near-lossless compression. Default: `false`.
 - **`smartSubsample`**: Use high-quality chroma subsampling (`use_sharp_yuv`) for lossy encoding. Default: `false`.
 - **`effort`**: CPU effort, `0` (fastest) to `6` (slowest). Default: `4`.
+- **`extraThread`**: Encode parts of the image on a second thread. Requires the pool's [`allowThreads`](#worker-pools). Default: `true` with `allowThreads` if `os.availableParallelism() >= 4`, otherwise `false`.
 
 [libwebp]: https://chromium.googlesource.com/webm/libwebp
 
@@ -145,6 +146,7 @@ Encodes as 8-bit AVIF using the system's [libavif] with libaom. If libavif can't
 - **`lossless`**: Use lossless compression (ignores `quality` and `chromaSubsampling`). Default: `false`.
 - **`effort`**: CPU effort, `0` (fastest) to `9` (slowest). Default: `4`.
 - **`chromaSubsampling`**: `'4:4:4'` or `'4:2:0'`. Grayscale images are always 4:0:0. Default: `'4:4:4'`.
+- **`threads`**: `1`–`64`. More than `1` requires the pool's [`allowThreads`](#worker-pools). Default: with `allowThreads`, half of `os.availableParallelism()` (rounded down, `1`–`4`); otherwise `1`.
 
 [libavif]: https://github.com/AOMediaCodec/libavif
 
@@ -199,15 +201,13 @@ Default: Half of [`.timeoutMs()`](#timeoutmsms). `0` disables this limit (not re
 
 Limits the CPU time of processing in milliseconds across all threads, enforced by the operating system.
 
-If the limit is exceeded, the request will be rejected with `ERR_WORKER_CRASHED`, because the pool can't tell this apart from other ways a worker can be killed (like the OOM killer).
+If the limit is exceeded, the request will be rejected with `ERR_WORKER_CRASHED`, because the pool can't tell this apart from other ways a worker could be killed by the operating system.
 
 This API uses milliseconds for consistency with other timeout APIs, but due to operating system limitations, the value is rounded up to whole seconds.
 
 This limit is only enforced on Linux and macOS (without WASM) when [`replaceWorkerAfter`](#worker-pools) is `1`. It is ignored on other platforms or if worker reuse is enabled.
 
-Default: [`.timeoutMs()`](#timeoutmsms). With the default, an image that uses a full CPU core until it times out may be rejected with either `ERR_TIMEOUT` or `ERR_WORKER_CRASHED`, depending on which limit is reached first.
-
-Default: [`.timeoutMs()`](#timeoutmsms). `0` disables this limit (not recommended).
+Default: [`.timeoutMs()`](#timeoutmsms), times the encoder's number of threads. `0` disables this limit (not recommended).
 
 ### Cancellation
 
@@ -227,11 +227,11 @@ const { Pool } = require('@next/safe-image-optimization')
 // all of these settings are optional, the default settings are shown
 const pool = new Pool({
   /**
-   * How many processes (or wasm instances) can be used to process requests in parallel. Workers are
+   * How many processes (or WASM instances) can be used to process requests in parallel. Workers are
    * created lazily. Each worker processes a single image at a time.
    *
-   * In future versions of this library, some codecs may use their own thread pools to process parts
-   * of the same image in parallel, so this is not a hard cap on total parallelism or CPU usage.
+   * When `allowThreads` is enabled, some encoders may use multiple threads per image, so this
+   * limits concurrent images rather than total CPU usage.
    */
   maxWorkers: os.availableParallelism(),
   /**
@@ -270,6 +270,16 @@ const pool = new Pool({
    * [ipc]: https://nodejs.org/api/child_process.html#optionsstdio
    */
   forkServer: true,
+  /**
+   * Lets the AVIF and WebP encoders use threads (see `avif()` and `webp()`), so that each image
+   * encodes faster.
+   *
+   * This weakens the sandbox: Linux's seccomp filter must allow starting threads, so a compromised
+   * worker could start any number of them. `cpuTimeoutMs()` still limits their total CPU time.
+   *
+   * Ignored when using WASM.
+   */
+  allowThreads: false,
   /**
    * Never dynamically load libavif for AVIF encoding. A no-op when using WASM.
    *

@@ -20,6 +20,8 @@ pub struct WebpSpec {
     pub smart_subsample: bool,
     /// 0 (fastest) to 6 (slowest). libwebp's `method`.
     pub effort: u8,
+    /// libwebp's `thread_level`: one more thread, for analysis, alpha, and lossless trials.
+    pub extra_thread: bool,
 }
 
 impl Default for WebpSpec {
@@ -32,6 +34,7 @@ impl Default for WebpSpec {
             near_lossless: false,
             smart_subsample: false,
             effort: 4,
+            extra_thread: false,
         }
     }
 }
@@ -98,8 +101,7 @@ pub fn encode(img: DynamicImage, spec: &WebpSpec) -> Result<(Vec<u8>, u8)> {
         // Like libvips, `quality` doubles as the near-lossless preprocessing level.
         config.near_lossless = spec.quality as c_int;
     }
-    // We parallelize across images, not within one.
-    config.thread_level = 0;
+    config.thread_level = c_int::from(spec.extra_thread && !cfg!(target_arch = "wasm32"));
     if unsafe { sys::WebPValidateConfig(&config) } == 0 {
         return Err(fail("invalid configuration"));
     }

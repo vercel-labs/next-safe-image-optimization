@@ -41,8 +41,8 @@ export interface PoolOptions {
    * How many processes (or WASM instances) can be used to process requests in parallel. Workers are
    * created lazily. Each worker processes a single image at a time.
    *
-   * In future versions of this library, some codecs may use their own thread pools to process parts
-   * of the same image in parallel, so this is not a hard cap on total parallelism or CPU usage.
+   * When `allowThreads` is enabled, some encoders may use multiple threads per image, so this
+   * limits concurrent images rather than total CPU usage.
    *
    * Default: `os.availableParallelism()`
    */
@@ -89,6 +89,18 @@ export interface PoolOptions {
    * Default: `true`
    */
   forkServer?: boolean
+  /**
+   * Lets the AVIF and WebP encoders use threads (see `avif()` and `webp()`), so that each image
+   * encodes faster.
+   *
+   * This weakens the sandbox: Linux's seccomp filter must allow starting threads, so a compromised
+   * worker could start any number of them. `cpuTimeoutMs()` still limits their total CPU time.
+   *
+   * Ignored when using WASM.
+   *
+   * Default: `false`
+   */
+  allowThreads?: boolean
   /**
    * Never dynamically load libavif for AVIF encoding. A no-op when using WASM.
    *
@@ -167,6 +179,11 @@ export interface WebpOptions {
   smartSubsample?: boolean
   /** 0 (fastest) to 6 (slowest). Default: 4. */
   effort?: number
+  /**
+   * Encode parts of the image on a second thread. Requires the pool's `allowThreads`. Default:
+   * `true` with `allowThreads` if `os.availableParallelism() >= 4`, otherwise `false`.
+   */
+  extraThread?: boolean
 }
 
 export interface GifOptions {
@@ -187,6 +204,11 @@ export interface AvifOptions {
   effort?: number
   /** Default: `'4:4:4'`. Grayscale images are always 4:0:0. */
   chromaSubsampling?: ChromaSubsampling
+  /**
+   * 1-64. More than 1 requires the pool's `allowThreads`. Default: with `allowThreads`, half of
+   * `os.availableParallelism()` (rounded down, 1-4); otherwise 1.
+   */
+  threads?: number
 }
 
 /**
@@ -199,7 +221,7 @@ export interface AvifOptions {
  *   looked, like a missing file, or a missing dependency (such as libaom).
  * - `'MISSING_SYMBOL'`, `'UNSUPPORTED_VERSION'`: the library isn't libavif 1.x.
  * - `'NO_AOM_ENCODER'`: libavif wasn't built with libaom. Other AV1 encoders (rav1e and SVT-AV1)
- *   start threads, which the worker's sandbox doesn't allow.
+ *   aren't supported.
  */
 export type AvifUnsupportedReason = `${generated.AvifUnsupportedReason}`
 
@@ -306,7 +328,8 @@ export type ErrorCode =
  * Errors from processing an image (see `ErrorCode`). Invalid options are `TypeError`s instead. Most
  * are only validated by the worker, so `toBuffer()` or `metadata()` rejects with them. The input,
  * the pool and its options, `timeoutMs()`, `decodeTimeoutMs()`, `cpuTimeoutMs()`,
- * `limitOutputBytes()`, and `rotate()` without an angle throw immediately.
+ * `limitOutputBytes()`, `rotate()` without an angle, and the thread options of `avif()` and `webp()`
+ * throw immediately.
  */
 export class SafeImageOptimizationError extends Error {
   readonly code: ErrorCode
@@ -327,6 +350,13 @@ function invalid(name: string, expected: string, value: unknown): TypeError {
 function checkInteger(name: string, value: unknown, min: number): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min) {
     throw invalid(name, `integer of at least ${min}`, value)
+  }
+  return value
+}
+
+function checkBoolean(name: string, value: unknown): boolean {
+  if (typeof value !== 'boolean') {
+    throw invalid(name, 'boolean', value)
   }
   return value
 }
@@ -405,7 +435,11 @@ export interface InternalRunOptions {
 }
 
 /** Also returns the resolved `replaceWorkerAfter` (including the backend's default). */
-function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerAfter: number } {
+function createBackend(options: PoolOptions): {
+  backend: Backend
+  replaceWorkerAfter: number
+  allowThreads: boolean
+} {
   const maxWorkers =
     optional(options.maxWorkers, (v) => checkInteger('maxWorkers', v, 1)) ?? availableParallelism()
   const idleTimeoutMs =
@@ -413,14 +447,11 @@ function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerA
   const memoryLimit =
     optional(options.limitMemoryBytes, (v) => checkInteger('limitMemoryBytes', v, 0)) ??
     DEFAULT_LIMIT_MEMORY_BYTES
-  const forkServer: unknown = options.forkServer ?? true
-  if (typeof forkServer !== 'boolean') {
-    throw invalid('forkServer', 'boolean', forkServer)
-  }
-  const disableLibAvif: unknown = options.disableLibAvif ?? false
-  if (typeof disableLibAvif !== 'boolean') {
-    throw invalid('disableLibAvif', 'boolean', disableLibAvif)
-  }
+  const forkServer = optional(options.forkServer, (v) => checkBoolean('forkServer', v)) ?? true
+  const disableLibAvif =
+    optional(options.disableLibAvif, (v) => checkBoolean('disableLibAvif', v)) ?? false
+  const allowThreads =
+    optional(options.allowThreads, (v) => checkBoolean('allowThreads', v)) ?? false
   const replaceWorkerAfter = optional(options.replaceWorkerAfter, (v) =>
     checkInteger('replaceWorkerAfter', v, 0),
   )
@@ -451,6 +482,7 @@ function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerA
         memoryLimit,
       }),
       replaceWorkerAfter: wasmReplaceWorkerAfter,
+      allowThreads,
     }
   }
   if (backend === 'wasm') {
@@ -478,10 +510,11 @@ function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerA
     replaceWorkerAfter: nativeReplaceWorkerAfter,
     memoryLimit,
     forkServer,
+    allowThreads,
     // Local builds show the worker's stderr. Installed ones discard it (rav1d logs errors there).
     inheritStderr: worker.local,
   })
-  return { backend: native, replaceWorkerAfter: nativeReplaceWorkerAfter }
+  return { backend: native, replaceWorkerAfter: nativeReplaceWorkerAfter, allowThreads }
 }
 
 /**
@@ -512,12 +545,15 @@ export class Pool {
    * time, so only for workers that process a single image.
    */
   readonly limitsCpuTime: boolean
+  /** @internal The `allowThreads` option. */
+  readonly allowThreads: boolean
 
   constructor(options: PoolOptions = {}) {
-    const { backend, replaceWorkerAfter } = createBackend(options)
+    const { backend, replaceWorkerAfter, allowThreads } = createBackend(options)
     this.#backend = backend
     this.backend = backend.name
     this.limitsCpuTime = replaceWorkerAfter === 1
+    this.allowThreads = allowThreads
   }
 
   /** Creates a pipeline that processes `input` with this pool's workers. */
@@ -674,13 +710,15 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   #timeoutMs = DEFAULT_TIMEOUT_MS
   /** 0 is no limit, and `undefined` is half of `#timeoutMs`. */
   #decodeTimeoutMs: number | undefined
-  /** 0 is no limit, and `undefined` is `#timeoutMs`. */
+  /** 0 is no limit, and `undefined` is `#timeoutMs * #encodeThreads`. */
   #cpuTimeoutMs: number | undefined
   #autoOrient = false
   #rotate: unknown
   #resize: ResizeOptions | undefined
   #output: Pick<Unchecked<TransformOptions>, 'format' | 'jpeg' | 'png' | 'webp' | 'gif' | 'avif'> =
     {}
+  /** How many threads the encoder may use, for `cpuTimeoutMs()`'s default. */
+  #encodeThreads = 1
   /** Aborted when the pipeline is disposed. */
   #disposed = new AbortController()
   #pending = new Set<Promise<unknown>>()
@@ -771,14 +809,15 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
    * applies when the event loop is blocked, and doesn't count time that the worker spent waiting for
    * a CPU on a busy machine. When it runs out, the OS kills the worker, and the request rejects with
    * `ERR_WORKER_CRASHED` (not `ERR_TIMEOUT`: the pool can't tell this apart from other ways a worker
-   * can be killed, like the OOM killer).
+   * could be killed by the operating system).
    *
    * `RLIMIT_CPU` counts a worker's total CPU time in whole seconds, so the limit is rounded up to
    * whole seconds (allowing up to a second more) and is only enforced when the pool's
    * `replaceWorkerAfter` is 1 (the default, except on Windows). Only supported by native workers on
    * Linux and macOS. 0 means no limit.
    *
-   * Default: `timeoutMs()` (no limit if `timeoutMs()` is 0).
+   * The limit counts every thread's CPU time. Default: `timeoutMs()` times the encoder's number of
+   * threads (no limit if `timeoutMs()` is 0).
    *
    * [`RLIMIT_CPU`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-RLIMIT_005fCPU
    */
@@ -788,12 +827,12 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   }
 
   /** `#limits`, with the CPU time limit if the pool's workers can enforce it. */
-  #requestLimits(): Unchecked<LimitOptions> {
+  #requestLimits(threads = 1): Unchecked<LimitOptions> {
     if (!this.#pool.limitsCpuTime) {
       return this.#limits
     }
     // The worker only accepts integers. Beyond `MAX_SAFE_INTEGER` (like `Infinity`) is no limit.
-    const ms = Math.ceil(this.#cpuTimeoutMs ?? this.#timeoutMs)
+    const ms = Math.ceil(this.#cpuTimeoutMs ?? this.#timeoutMs * threads)
     return { ...this.#limits, cpuTimeoutMs: Number.isSafeInteger(ms) ? ms : 0 }
   }
 
@@ -840,31 +879,58 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
 
   jpeg(this: Pipeline<NoOutputFormat>, options?: JpegOptions): Pipeline<'jpeg'> {
     this.#output = { format: 'jpeg', jpeg: copyOptions(options) }
+    this.#encodeThreads = 1
     return this as unknown as Pipeline<'jpeg'>
   }
 
   png(this: Pipeline<NoOutputFormat>, options?: PngOptions): Pipeline<'png'> {
     this.#output = { format: 'png', png: copyOptions(options) }
+    this.#encodeThreads = 1
     return this as unknown as Pipeline<'png'>
   }
 
+  /** Throws if `extraThread` is `true` without the pool's `allowThreads`. */
   webp(this: Pipeline<NoOutputFormat>, options?: WebpOptions): Pipeline<'webp'> {
-    this.#output = { format: 'webp', webp: copyOptions(options) }
+    const webp = copyOptions(options)
+    const extraThread =
+      optional(webp.extraThread, (v) => checkBoolean('webp.extraThread', v)) ??
+      (this.#pool.allowThreads && availableParallelism() >= 4)
+    this.#checkThreads('webp.extraThread', extraThread)
+    this.#output = { format: 'webp', webp: { ...webp, extraThread } }
+    this.#encodeThreads = extraThread ? 2 : 1
     return this as unknown as Pipeline<'webp'>
   }
 
   gif(this: Pipeline<NoOutputFormat>, options?: GifOptions): Pipeline<'gif'> {
     this.#output = { format: 'gif', gif: copyOptions(options) }
+    this.#encodeThreads = 1
     return this as unknown as Pipeline<'gif'>
   }
 
   /**
    * Encodes AVIF using the system's `libavif`. If `libavif` is unavailable, `toBuffer()` rejects
-   * with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see `Pool.outputFormats()`).
+   * with `ERR_UNSUPPORTED_OUTPUT_FORMAT` (see `Pool.outputFormats()`). Throws if `threads` is more
+   * than 1 without the pool's `allowThreads`.
    */
   avif(this: Pipeline<NoOutputFormat>, options?: AvifOptions): Pipeline<'avif'> {
-    this.#output = { format: 'avif', avif: copyOptions(options) }
+    const avif = copyOptions(options)
+    // The worker checks the maximum.
+    const threads =
+      optional(avif.threads, (v) => checkInteger('avif.threads', v, 1)) ??
+      (this.#pool.allowThreads
+        ? Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)))
+        : 1)
+    this.#checkThreads('avif.threads > 1', threads > 1)
+    this.#output = { format: 'avif', avif: { ...avif, threads } }
+    this.#encodeThreads = threads
     return this as unknown as Pipeline<'avif'>
+  }
+
+  /** The worker checks this too, but wasm ignores the thread options. */
+  #checkThreads(option: string, threaded: boolean): void {
+    if (threaded && !this.#pool.allowThreads) {
+      throw invalidOptions(`${option} requires the pool's allowThreads option`)
+    }
   }
 
   /**
@@ -885,7 +951,7 @@ export class Pipeline<out F extends OutputFormat | NoOutputFormat = OutputFormat
   ): Promise<Buffer | { data: Buffer; info: OutputInfo }> {
     const { resolveWithObject, signal } = copyOptions(options)
     const transform: Unchecked<TransformOptions> = {
-      limits: this.#requestLimits(),
+      limits: this.#requestLimits(this.#encodeThreads),
       autoOrient: this.#autoOrient,
       rotate: this.#rotate,
       resize: this.#resize,

@@ -33,7 +33,7 @@ When it's unsupported, `message` explains the failure (such as each path the loa
 - **`'UNSUPPORTED_PLATFORM'`**: The backend can't load `libavif` (WebAssembly, or the statically linked musl worker).
 - **`'NOT_FOUND'`**: `libavif` or one of its dependencies (such as `libaom`) couldn't be loaded.
 - **`'MISSING_SYMBOL'`** or **`'UNSUPPORTED_VERSION'`**: The loaded library isn't a compatible `libavif` 1.x build.
-- **`'NO_AOM_ENCODER'`**: `libavif` wasn't built with `libaom`, the only AV1 encoder that works in the worker sandbox.
+- **`'NO_AOM_ENCODER'`**: `libavif` wasn't built with `libaom`, the only supported AV1 encoder.
 
 ## Configuration
 

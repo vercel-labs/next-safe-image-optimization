@@ -18,6 +18,8 @@ pub struct AvifSpec {
     /// 4:2:0 instead of 4:4:4.
     pub subsample: bool,
     pub lossless: bool,
+    /// libavif's `maxThreads`, at least 1.
+    pub threads: u8,
 }
 
 impl Default for AvifSpec {
@@ -28,6 +30,7 @@ impl Default for AvifSpec {
             effort: 4,
             subsample: false,
             lossless: false,
+            threads: 1,
         }
     }
 }
@@ -45,6 +48,7 @@ const MAX_DIMENSION: u32 = 65536;
 /// 65536x1 image needs about as much as 65536x64, and a 64x64 one 5 MiB. Alpha (a second,
 /// monochrome AV1 image) adds little, and so does effort. libaom needs fewer bytes per pixel as
 /// images grow, so this is up to 15% low around 4 MP, and 15% (4:4:4) to 35% high at 16 MP.
+/// Threads (with tiles) add about 10%, and 2 MiB each.
 #[cfg(not(any(target_os = "linux", target_os = "wasi")))]
 fn libavif_bytes(img: &DynamicImage, spec: &AvifSpec) -> u64 {
     let (width, height) = (u64::from(img.width()), u64::from(img.height()));
@@ -54,10 +58,17 @@ fn libavif_bytes(img: &DynamicImage, spec: &AvifSpec) -> u64 {
     } else {
         24
     };
-    (width + AVIF_BORDER)
+    let bytes = (width + AVIF_BORDER)
         .saturating_mul(height + AVIF_BORDER)
         .saturating_mul(bytes_per_pixel)
-        .saturating_add(AVIF_FIXED_BYTES)
+        .saturating_add(AVIF_FIXED_BYTES);
+    if spec.threads > 1 {
+        bytes
+            .saturating_add(bytes / 10)
+            .saturating_add(u64::from(spec.threads) * AVIF_THREAD_BYTES)
+    } else {
+        bytes
+    }
 }
 
 /// What fits the measurements, not libaom's actual borders, which depend on its version.
@@ -65,6 +76,8 @@ fn libavif_bytes(img: &DynamicImage, spec: &AvifSpec) -> u64 {
 const AVIF_BORDER: u64 = 128;
 #[cfg(not(any(target_os = "linux", target_os = "wasi")))]
 const AVIF_FIXED_BYTES: u64 = 8 * 1024 * 1024;
+#[cfg(not(any(target_os = "linux", target_os = "wasi")))]
+const AVIF_THREAD_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn encode(img: DynamicImage, spec: &AvifSpec, limits: &Limits) -> Result<(Vec<u8>, u8)> {
     let avif = nsio_avif_encode::status()
@@ -100,6 +113,7 @@ pub fn encode(img: DynamicImage, spec: &AvifSpec, limits: &Limits) -> Result<(Ve
             Subsampling::Yuv444
         },
         lossless: spec.lossless,
+        threads: spec.threads,
     };
     let data = avif
         .encode(&image, &options)

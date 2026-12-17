@@ -22,6 +22,33 @@ pub fn limit_process_memory(bytes: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Sets the stack size of threads started without one (libwebp's, and libaom's, which only raises
+/// it to 256 KiB). glibc's default is `RLIMIT_STACK` (usually 8 MiB), and `RLIMIT_DATA` counts all
+/// of it. 512 KiB is macOS's default, which libaom supports. musl's default is already smaller.
+#[cfg(target_env = "gnu")]
+pub fn limit_thread_stacks() -> io::Result<()> {
+    unsafe extern "C" {
+        fn pthread_setattr_default_np(attr: *const libc::pthread_attr_t) -> libc::c_int;
+    }
+    let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+    // SAFETY: `attr` is initialized before it's used, and destroyed once.
+    unsafe {
+        let err = libc::pthread_attr_init(attr.as_mut_ptr());
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err));
+        }
+        let mut err = libc::pthread_attr_setstacksize(attr.as_mut_ptr(), 512 * 1024);
+        if err == 0 {
+            err = pthread_setattr_default_np(attr.as_ptr());
+        }
+        libc::pthread_attr_destroy(attr.as_mut_ptr());
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err));
+        }
+    }
+    Ok(())
+}
+
 /// Asks the kernel to kill us when the parent exits. Strictly, this fires when the parent *thread*
 /// that spawned us exits: for Node, the JS thread that started the worker (or fork server), which
 /// also owns its pipes. The fork server is single-threaded.
@@ -46,8 +73,13 @@ pub use self::seccomp::{Filters, compile_filters, enable};
     target_arch = "riscv64"
 ))]
 mod seccomp {
-    use libc::{EPERM, c_long};
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+    use std::collections::BTreeMap;
+
+    use libc::{ENOSYS, EPERM, c_long};
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule, TargetArch,
+    };
 
     /// Everything the worker needs after startup: reading requests and writing responses (and
     /// rav1d's logging, to stderr), memory management, threads synchronizing, and exiting.
@@ -84,29 +116,61 @@ mod seccomp {
     /// by the same user (like Node or the fork server) only kills the worker.
     const KILLED: &[c_long] = &[libc::SYS_tgkill, libc::SYS_tkill];
 
-    /// Two filters, because seccompiler's have a single action for matched syscalls. The kernel
-    /// takes the strictest action of all filters, so the `KILLED` filter wins over the allowlist's
-    /// `EPERM`.
+    /// With `--allow-threads`, also allowed: what glibc and musl need to start a thread, besides
+    /// `clone` (only with `CLONE_THREAD`, see `compile_filters`).
+    const THREADS: &[c_long] = &[libc::SYS_set_robust_list, libc::SYS_rseq];
+
+    /// Separate filters, because seccompiler's have a single action for matched syscalls. The
+    /// kernel takes the strictest action of all filters, so `killed` wins over the allowlist's
+    /// `EPERM`, and `no_clone3`'s `ENOSYS` over its `Allow`.
     pub struct Filters {
         killed: BpfProgram,
+        no_clone3: Option<BpfProgram>,
         allowed: BpfProgram,
     }
 
-    pub fn compile_filters() -> Result<Filters, seccompiler::Error> {
+    pub fn compile_filters(allow_threads: bool) -> Result<Filters, seccompiler::Error> {
         let arch = TargetArch::try_from(std::env::consts::ARCH)?;
-        let filter = |syscalls: &[c_long], other, matched| {
-            SeccompFilter::new(
-                syscalls.iter().map(|&nr| (nr, Vec::new())).collect(),
-                other,
-                matched,
-                arch,
-            )
-            .and_then(BpfProgram::try_from)
+        let filter = |rules: BTreeMap<c_long, Vec<SeccompRule>>, other, matched| {
+            SeccompFilter::new(rules, other, matched, arch).and_then(BpfProgram::try_from)
         };
+        let unconditional = |syscalls: &[c_long]| -> BTreeMap<_, _> {
+            syscalls.iter().map(|&nr| (nr, Vec::new())).collect()
+        };
+        let mut allowed = unconditional(ALLOWED);
+        let mut no_clone3 = None;
+        if allow_threads {
+            allowed.extend(unconditional(THREADS));
+            // `clone`'s flags are its first argument on every architecture here. `CLONE_THREAD`
+            // requires `CLONE_VM` (and `CLONE_SIGHAND`), so this only starts threads, never
+            // processes.
+            let thread = (libc::CLONE_THREAD | libc::CLONE_VM) as u64;
+            let condition = SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Qword,
+                SeccompCmpOp::MaskedEq(thread),
+                thread,
+            )?;
+            allowed.insert(libc::SYS_clone, vec![SeccompRule::new(vec![condition])?]);
+            // seccomp can't read `clone3`'s flags (they're behind a pointer), so it fails with
+            // `ENOSYS`, which makes glibc fall back to `clone`. Allowed here only so that `ENOSYS`
+            // wins over the allowlist's `EPERM`.
+            allowed.insert(libc::SYS_clone3, Vec::new());
+            no_clone3 = Some(filter(
+                unconditional(&[libc::SYS_clone3]),
+                SeccompAction::Allow,
+                SeccompAction::Errno(ENOSYS as u32),
+            )?);
+        }
         Ok(Filters {
-            killed: filter(KILLED, SeccompAction::Allow, SeccompAction::KillProcess)?,
+            killed: filter(
+                unconditional(KILLED),
+                SeccompAction::Allow,
+                SeccompAction::KillProcess,
+            )?,
+            no_clone3,
             allowed: filter(
-                ALLOWED,
+                allowed,
                 SeccompAction::Errno(EPERM as u32),
                 SeccompAction::Allow,
             )?,
@@ -114,11 +178,14 @@ mod seccomp {
     }
 
     /// Installs the filters on every thread (`SECCOMP_FILTER_FLAG_TSYNC`). The worker is
-    /// single-threaded, but a thread started before this would otherwise be unsandboxed. Also sets
-    /// `PR_SET_NO_NEW_PRIVS`, which installing a filter without `CAP_SYS_ADMIN` requires.
+    /// single-threaded until now, but a thread started before this would otherwise be unsandboxed.
+    /// Also sets `PR_SET_NO_NEW_PRIVS`, which installing a filter without `CAP_SYS_ADMIN` requires.
     pub fn enable(filters: &Filters) -> Result<(), seccompiler::Error> {
-        // The allowlist blocks `prctl` and `seccomp`, so it goes last.
         seccompiler::apply_filter_all_threads(&filters.killed)?;
+        if let Some(no_clone3) = &filters.no_clone3 {
+            seccompiler::apply_filter_all_threads(no_clone3)?;
+        }
+        // The allowlist blocks `prctl` and `seccomp`, so it goes last.
         seccompiler::apply_filter_all_threads(&filters.allowed)
     }
 }

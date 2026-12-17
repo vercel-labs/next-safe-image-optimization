@@ -14,7 +14,7 @@ Most image-parsing vulnerabilities occur while decoding untrusted input. Every s
 
 C libraries (`libwebp` for lossy WebP, `mozjpeg` when `mozjpeg: true` is enabled, and the system's [`libavif`](avif.md) for AVIF) are only used for encoding, where the input is already validated pixel data produced by this library.
 
-Native workers try to load `libavif` at startup, before installing `seccomp` on Linux. When the fork server is enabled, it loads `libavif` before forking. The safety model treats the application's working directory, native library search paths, and worker configuration as trusted. Only `libaom` is used for encoding, because `rav1e` and `SVT-AV1` spawn threads that `seccomp` blocks.
+Native workers try to load `libavif` at startup, before installing `seccomp` on Linux. When the fork server is enabled, it loads `libavif` before forking. The safety model treats the application's working directory, native library search paths, and worker configuration as trusted. Only `libaom` is used for encoding, for simplicity and consistent output.
 
 ## Process isolation
 
@@ -32,6 +32,8 @@ By default, each worker processes a single image and is then replaced, so an ima
 ## OS sandboxing
 
 On Linux (`x64`, `arm64`, and `riscv64`), each worker installs a [`seccomp` system call filter](https://en.wikipedia.org/wiki/Seccomp) before processing any images. Once active, the worker cannot access the filesystem, open network sockets, or spawn new processes.
+
+It also can't start threads, unless the pool's `allowThreads` option is on (for the AVIF and WebP encoders), in which case a compromised worker could start any number of them. `cpuTimeoutMs()` still limits their total CPU time.
 
 If a Linux worker fails to install its `seccomp` filter on a supported platform, it exits immediately and requests fail with `ERR_WORKER_SPAWN` unless `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1` is set.
 
@@ -60,7 +62,7 @@ Resource limits prevent a single image from exhausting server memory or CPU time
 - **Output size (`limitOutputBytes()`, default 128 MiB):** Caps the size of the encoded image and the maximum response size the main process will buffer from a worker.
 - **Processing time (`timeoutMs()`):** Limits how long a worker may spend on one image (starting when a worker picks up the request). If the timer expires, the worker is forcibly terminated and the request fails with `ERR_TIMEOUT`. The default is 7 seconds, like Next.js's.
 - **Decoding time (`decodeTimeoutMs()`):** Decoding is usually much faster than encoding, so this secondary timeout can be much stricter than `timeoutMs()`. The default is half of `timeoutMs()`. For `metadata()`, the shorter of `timeoutMs` and `decodeTimeoutMs` applies.
-- **CPU time (`cpuTimeoutMs()`):** Limits the CPU time a worker may spend on one image. Native workers on Linux and macOS enforce this with the OS's [`RLIMIT_CPU`] (rounded up to whole seconds), so unlike `timeoutMs()` (a JavaScript timer), it still applies when the main process's event loop is blocked. Exceeding it kills the worker and rejects with `ERR_WORKER_CRASHED` (the pool can't tell this apart from other ways a worker can be killed, like the OOM killer). The default is `timeoutMs()`, so with the default, whichever limit is reached first decides whether a CPU-bound image rejects with `ERR_TIMEOUT` or `ERR_WORKER_CRASHED`. `RLIMIT_CPU` counts a worker's total CPU time, so it's only enforced when the pool's `replaceWorkerAfter` is 1 (the default, except on Windows). The worker sets it as a hard limit (so a compromised worker can't raise it) after reading the request and before installing its `seccomp` filter or parsing the image. On Linux, the kernel enforces it with `SIGKILL`, which can't be blocked. macOS may send `SIGXCPU` instead, which a compromised worker could ignore (there's no `seccomp` there), so on macOS it only reliably stops a worker that isn't compromised.
+- **CPU time (`cpuTimeoutMs()`):** Limits the CPU time a worker may spend on one image. Native workers on Linux and macOS enforce this with the OS's [`RLIMIT_CPU`] (rounded up to whole seconds), so unlike `timeoutMs()` (a JavaScript timer), it still applies when the main process's event loop is blocked. Exceeding it kills the worker and rejects with `ERR_WORKER_CRASHED` (the pool can't tell this apart from other ways a worker can be killed, like the OOM killer). It counts every thread. The default is `timeoutMs()`, times the encoder's threads (with `allowThreads`), so with the default, whichever limit is reached first decides whether a CPU-bound image rejects with `ERR_TIMEOUT` or `ERR_WORKER_CRASHED`. `RLIMIT_CPU` counts a worker's total CPU time, so it's only enforced when the pool's `replaceWorkerAfter` is 1 (the default, except on Windows). The worker sets it as a hard limit (so a compromised worker can't raise it) after reading the request and before installing its `seccomp` filter or parsing the image. On Linux, the kernel enforces it with `SIGKILL`, which can't be blocked. macOS may send `SIGXCPU` instead, which a compromised worker could ignore (there's no `seccomp` there), so on macOS it only reliably stops a worker that isn't compromised.
 
 [`RLIMIT_CPU`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-RLIMIT_005fCPU
 

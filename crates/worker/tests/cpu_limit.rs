@@ -41,7 +41,7 @@ fn limited() -> ! {
     ))]
     {
         use nsio_worker::linux_sandbox::{compile_filters, enable};
-        enable(&compile_filters().unwrap()).unwrap();
+        enable(&compile_filters(false).unwrap()).unwrap();
     }
     println!("checked");
     loop {

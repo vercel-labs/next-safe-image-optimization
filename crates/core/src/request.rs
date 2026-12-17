@@ -7,7 +7,9 @@ use serde::Deserialize;
 use typeshare_annotation::typeshare;
 
 use crate::decode::InputFormat;
-use crate::encode::{AvifSpec, GifSpec, JpegSpec, OutputFormat, OutputSpec, PngSpec, WebpSpec};
+use crate::encode::{
+    self, AvifSpec, GifSpec, JpegSpec, OutputFormat, OutputSpec, PngSpec, WebpSpec,
+};
 use crate::error::{Error, Result};
 use crate::limits::{Animated, Limits};
 use crate::ops::{self, ResizeSpec};
@@ -75,6 +77,8 @@ struct WebpOptions {
     near_lossless: Option<bool>,
     smart_subsample: Option<bool>,
     effort: Option<f64>,
+    /// Requires `allowThreads`. Ignored on wasm.
+    extra_thread: Option<bool>,
 }
 
 #[typeshare]
@@ -101,6 +105,8 @@ struct AvifOptions {
     lossless: Option<bool>,
     effort: Option<f64>,
     chroma_subsampling: Option<ChromaSubsampling>,
+    /// More than 1 requires `allowThreads`.
+    threads: Option<f64>,
 }
 
 #[typeshare]
@@ -238,6 +244,20 @@ fn parse_resize(options: ResizeOptions) -> Result<ResizeSpec> {
     })
 }
 
+/// libaom's maximum.
+const MAX_THREADS: u8 = 64;
+
+/// The JS wrapper also checks this. wasm ignores the thread options (libwebp is built without
+/// threads, and there's no libavif).
+fn check_threads(option: &str, threaded: bool) -> Result<()> {
+    if threaded && !encode::threads_allowed() && !cfg!(target_family = "wasm") {
+        return Err(invalid(format!(
+            "{option} requires the pool's allowThreads option"
+        )));
+    }
+    Ok(())
+}
+
 fn parse_output(options: &mut TransformOptions) -> Result<OutputSpec> {
     let Some(format) = options.format.take() else {
         return Err(invalid(
@@ -281,6 +301,8 @@ fn parse_output(options: &mut TransformOptions) -> Result<OutputSpec> {
                 spec.lossless = o.lossless.unwrap_or(spec.lossless);
                 spec.near_lossless = o.near_lossless.unwrap_or(spec.near_lossless);
                 spec.smart_subsample = o.smart_subsample.unwrap_or(spec.smart_subsample);
+                spec.extra_thread = o.extra_thread.unwrap_or(spec.extra_thread);
+                check_threads("webp.extraThread", spec.extra_thread)?;
             }
             OutputSpec::Webp(spec)
         }
@@ -306,6 +328,10 @@ fn parse_output(options: &mut TransformOptions) -> Result<OutputSpec> {
                     spec.subsample = matches!(chroma, ChromaSubsampling::Yuv420);
                 }
                 spec.lossless = o.lossless.unwrap_or(spec.lossless);
+                if let Some(threads) = o.threads {
+                    spec.threads = int("avif.threads", threads, 1.0, f64::from(MAX_THREADS))? as u8;
+                    check_threads("avif.threads > 1", spec.threads > 1)?;
+                }
             }
             OutputSpec::Avif(spec)
         }
@@ -406,6 +432,18 @@ mod tests {
             (
                 r#"{"transform":{"format":"avif","avif":{"effort":10}}}"#,
                 "avif.effort must be",
+            ),
+            (
+                r#"{"transform":{"format":"avif","avif":{"threads":0}}}"#,
+                "avif.threads must be",
+            ),
+            (
+                r#"{"transform":{"format":"avif","avif":{"threads":2}}}"#,
+                "avif.threads > 1 requires the pool's allowThreads option",
+            ),
+            (
+                r#"{"transform":{"format":"webp","webp":{"extraThread":true}}}"#,
+                "webp.extraThread requires the pool's allowThreads option",
             ),
             (
                 r#"{"transform":{"format":"avif","avif":{"chromaSubsampling":"4:2:2"}}}"#,

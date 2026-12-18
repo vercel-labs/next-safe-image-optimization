@@ -35,7 +35,9 @@ On Linux (`x64`, `arm64`, and `riscv64`), each worker installs a [`seccomp` syst
 
 If a Linux worker fails to install its `seccomp` filter on a supported platform, it exits immediately and requests fail with `ERR_WORKER_SPAWN` unless `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1` is set.
 
-On Linux, each worker also enforces the pool's `limitMemoryBytes` at the OS level using [`RLIMIT_DATA`] (see [Memory and CPU limits](#memory-and-cpu-limits)).
+Likewise, a worker on Linux or macOS that fails to set one of its resource limits (`RLIMIT_DATA`, `RLIMIT_STACK`, and `RLIMIT_AS` for `limitMemoryBytes` on Linux, which needs `/proc`, or `RLIMIT_CPU` for `cpuTimeoutMs()`) exits, and requests fail with `ERR_WORKER_SPAWN`, unless `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_RLIMIT_FAILURES=1` is set. The worker then runs without the limits that it couldn't set, so on Linux, nothing may enforce `limitMemoryBytes`.
+
+On Linux, each worker also enforces the pool's `limitMemoryBytes` at the OS level using [`RLIMIT_DATA`] and `RLIMIT_AS` (see [Memory and CPU limits](#memory-and-cpu-limits)).
 
 [`RLIMIT_DATA`]: https://sourceware.org/glibc/manual/2.44/html_node/Limits-on-Resources.html#index-struct-rlimit64
 
@@ -51,9 +53,9 @@ Resource limits prevent a single image from exhausting server memory or CPU time
 
 - **Input dimensions (`limitInputPixels()`, default ~268 megapixels):** Rejects images whose `width * height` exceeds the limit before decoding pixels. For SVGs, this applies to both the declared SVG dimensions and the rendered output dimensions. However, raster images embedded inside an SVG (`<image href="data:...">`) are decoded during SVG rendering and are only bounded by the memory and timeout limits below.
 - **Worker memory (the pool's `limitMemoryBytes`, default 512 MiB):** Caps each worker's memory, including the input buffer, intermediate buffers, and the C encoders' working memory. Exceeding it stops the worker and rejects with `ERR_LIMIT_EXCEEDED_MEMORY`. Since each worker processes one image at a time, this is also a per-image limit, but images processed in parallel by different workers can use up to `maxWorkers` times as much. How it's enforced depends on the platform:
-  - **Linux:** by the OS ([`RLIMIT_DATA`]), for all of the worker's memory, including `libwebp`, `mozjpeg`, and `libavif`.
+  - **Linux:** by the OS ([`RLIMIT_DATA`]), for all of the worker's allocations, including `libwebp`, `mozjpeg`, and `libavif`. `RLIMIT_DATA` doesn't count every kind of memory mapping (like shared ones), which a compromised worker could create instead. So the worker's address space is limited too (`RLIMIT_AS`, to the limit plus what the worker has mapped at startup and 32 MiB), and its `seccomp` filter only allows private anonymous mappings. Together, they keep a compromised worker within tens of MiB of the limit. Memory that the kernel allocates for the worker (like its page tables) isn't counted, which only a container's or cgroup's memory limit covers.
   - **WebAssembly (all platforms):** by the WebAssembly runtime, as each instance's maximum memory size.
-  - **macOS and Windows:** by the worker's allocator, which tracks live Rust allocations as well as `libwebp` and `mozjpeg` (compiled to allocate through it). Because `libavif` is loaded at runtime, its allocations aren't tracked; instead, AVIF encoding checks an estimate of its working memory against the limit beforehand.
+  - **macOS and Windows:** by the worker's allocator, which tracks live Rust allocations as well as `libwebp` and `mozjpeg` (compiled to allocate through it). Because `libavif` is loaded at runtime, its allocations aren't tracked; instead, AVIF encoding checks an estimate of its working memory against the limit beforehand. The OS doesn't enforce this, so it only limits a worker that isn't compromised.
 
   Before allocating, decoders and resizing also reject output buffers that exceed this limit on their own, producing a more specific error message.
 

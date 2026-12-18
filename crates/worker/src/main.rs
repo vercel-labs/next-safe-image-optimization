@@ -8,7 +8,8 @@
 //! exiting, and `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_RLIMIT_FAILURES=1` (unix), which
 //! does the same for the resource limits: the memory limit's (Linux) and `RLIMIT_CPU`.
 //!
-//! The flags are `--fork-server`, and where to load libavif from (for AVIF output), from
+//! The flags are `--fork-server`, `--cgroup <path>` (Linux, a cgroup to move into, from the
+//! `cgroup` pool option), and where to load libavif from (for AVIF output), from
 //! environment variables that `native.ts` reads: `--disable-libavif`, `--disable-libavif-homebrew`
 //! (macOS), and `--libavif-path <path>`.
 //!
@@ -76,6 +77,17 @@ fn main() {
                 };
                 if !matches!(avif, AvifSource::Disabled) {
                     avif = AvifSource::Path(path.into());
+                }
+            }
+            // First, so that the cgroup counts everything allocated from here on. The fork server
+            // doesn't get one: each `spawn` message has its worker's.
+            #[cfg(target_os = "linux")]
+            Some("--cgroup") => {
+                let joined = args
+                    .next()
+                    .is_some_and(|path| linux_sandbox::join_cgroup(path.as_ref()).is_ok());
+                if !joined {
+                    exit_immediately(EXIT_SANDBOX_FAILED);
                 }
             }
             // The parent is trusted, and passes the same version, so this is a bug.

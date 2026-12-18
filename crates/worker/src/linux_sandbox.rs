@@ -3,6 +3,34 @@
 
 use std::io;
 
+/// The most the main thread's stack may grow to (Linux's usual default), since `RLIMIT_DATA`
+/// doesn't count it, and the limit inherited from Node may be unlimited.
+const MAX_STACK_BYTES: u64 = 8 * 1024 * 1024;
+
+/// How much address space a worker may map on top of `limitMemoryBytes` and what's mapped at
+/// startup: the stack's growth (`MAX_STACK_BYTES`), and room for mappings that `RLIMIT_DATA`
+/// doesn't count (like `PROT_NONE` guard pages). This is also how far a compromised worker can
+/// exceed `limitMemoryBytes`, so keep it small. glibc reserves 64 MiB for every thread's arena, so
+/// threads would need more (or `M_ARENA_MAX`).
+const ADDRESS_SPACE_SLACK_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Sets a resource's soft and hard limits to `bytes`.
+macro_rules! set_limit {
+    ($resource:expr, $bytes:expr $(,)?) => {{
+        let bytes = libc::rlim_t::try_from($bytes).unwrap_or(libc::RLIM_INFINITY);
+        let limit = libc::rlimit {
+            rlim_cur: bytes,
+            rlim_max: bytes,
+        };
+        // The resource's type depends on the libc.
+        if unsafe { libc::setrlimit($resource, &limit) } != 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }};
+}
+
 /// Sets the hard (and soft) `RLIMIT_DATA`, which enforces `limitMemoryBytes` on Linux, for every
 /// allocation: Rust's, the C libraries', and libavif's and libaom's (loaded at runtime). Allocations
 /// past it fail, so `ExitOnOom` exits with `EXIT_OUT_OF_MEMORY`, but it can't distinguish going
@@ -11,15 +39,52 @@ use std::io;
 /// Linux counts private writable mappings (so all of `malloc`'s memory, but not code or address
 /// space that's only reserved). Not on macOS, which counts all reserved address space (hundreds of
 /// GiB at startup on arm64), and rejects any smaller limit with `EINVAL`.
+///
+/// It doesn't count shared mappings, stacks (`MAP_GROWSDOWN`, or the main thread's, which this
+/// caps with `RLIMIT_STACK`), or page tables, which nothing here allocates, but a compromised
+/// worker could. `limit_address_space` and the seccomp filters cover those.
 pub fn limit_process_memory(bytes: u64) -> io::Result<()> {
-    let limit = libc::rlimit {
-        rlim_cur: bytes as libc::rlim_t,
-        rlim_max: bytes as libc::rlim_t,
+    set_limit!(libc::RLIMIT_DATA, bytes)?;
+
+    let mut stack = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
-    if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) } != 0 {
+    if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut stack) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let max = libc::rlim_t::try_from(MAX_STACK_BYTES).unwrap_or(libc::RLIM_INFINITY);
+    stack.rlim_cur = stack.rlim_cur.min(max);
+    stack.rlim_max = stack.rlim_max.min(max);
+    if unsafe { libc::setrlimit(libc::RLIMIT_STACK, &stack) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Sets the hard (and soft) `RLIMIT_AS` to what's mapped now, plus `bytes` (`limitMemoryBytes`)
+/// and `ADDRESS_SPACE_SLACK_BYTES`. Unlike `RLIMIT_DATA`, it counts every mapping, however it was
+/// created (shared, stacks, read-only, reserved, or moved with `mremap`), so it bounds what a
+/// compromised worker can map, including the address space that its page tables can cover.
+///
+/// `RLIMIT_DATA` stays the limit that allocations reach: this one only allows more. So call it
+/// after everything that's mapped at startup (libavif and its dependencies), and before forking.
+pub fn limit_address_space(bytes: u64) -> io::Result<()> {
+    let statm = std::fs::read_to_string("/proc/self/statm")?;
+    let pages = statm
+        .split_ascii_whitespace()
+        .next()
+        .and_then(|pages| pages.parse::<u64>().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    set_limit!(
+        libc::RLIMIT_AS,
+        pages
+            .saturating_mul(page_size)
+            .saturating_add(bytes)
+            .saturating_add(ADDRESS_SPACE_SLACK_BYTES),
+    )
 }
 
 /// Asks the kernel to kill us when the parent exits. Strictly, this fires when the parent *thread*
@@ -46,18 +111,23 @@ pub use self::seccomp::{Filters, compile_filters, enable};
     target_arch = "riscv64"
 ))]
 mod seccomp {
+    use std::collections::BTreeMap;
+
     use libc::{EPERM, c_long};
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule, TargetArch,
+    };
 
     /// Everything the worker needs after startup: reading requests and writing responses (and
     /// rav1d's logging, to stderr), memory management, threads synchronizing, and exiting.
     /// Anything else (opening files, sockets, spawning processes, etc.) fails with `EPERM`, except
-    /// for `KILLED`.
+    /// for `KILLED`. `mmap` is also allowed, but only for what allocators need (see
+    /// `compile_filters`).
     const ALLOWED: &[c_long] = &[
         libc::SYS_read,
         libc::SYS_write,
         libc::SYS_brk,
-        libc::SYS_mmap,
         libc::SYS_munmap,
         libc::SYS_mremap,
         libc::SYS_mprotect,
@@ -94,19 +164,40 @@ mod seccomp {
 
     pub fn compile_filters() -> Result<Filters, seccompiler::Error> {
         let arch = TargetArch::try_from(std::env::consts::ARCH)?;
-        let filter = |syscalls: &[c_long], other, matched| {
-            SeccompFilter::new(
-                syscalls.iter().map(|&nr| (nr, Vec::new())).collect(),
-                other,
-                matched,
-                arch,
-            )
-            .and_then(BpfProgram::try_from)
+        let filter = |rules: BTreeMap<c_long, Vec<SeccompRule>>, other, matched| {
+            SeccompFilter::new(rules, other, matched, arch).and_then(BpfProgram::try_from)
         };
+        let unconditional = |syscalls: &[c_long]| -> BTreeMap<_, _> {
+            syscalls.iter().map(|&nr| (nr, Vec::new())).collect()
+        };
+        let mut allowed = unconditional(ALLOWED);
+        // Only private anonymous mappings, which `RLIMIT_DATA` counts once they're writable (also
+        // if `mprotect` makes them so later). Not shared ones (`MAP_SHARED` and
+        // `MAP_SHARED_VALIDATE`, both in `MAP_TYPE`) or stacks (`MAP_GROWSDOWN`), which it doesn't
+        // count, files, or `MAP_HUGETLB`. Other flags (like glibc's `MAP_NORESERVE` and
+        // `MAP_STACK`) don't matter. The flags are `mmap`'s fourth argument, an `int`, on every
+        // architecture here.
+        let private_anonymous = SeccompCondition::new(
+            3,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::MaskedEq(
+                (libc::MAP_TYPE | libc::MAP_ANONYMOUS | libc::MAP_GROWSDOWN | libc::MAP_HUGETLB)
+                    as u64,
+            ),
+            (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u64,
+        )?;
+        allowed.insert(
+            libc::SYS_mmap,
+            vec![SeccompRule::new(vec![private_anonymous])?],
+        );
         Ok(Filters {
-            killed: filter(KILLED, SeccompAction::Allow, SeccompAction::KillProcess)?,
+            killed: filter(
+                unconditional(KILLED),
+                SeccompAction::Allow,
+                SeccompAction::KillProcess,
+            )?,
             allowed: filter(
-                ALLOWED,
+                allowed,
                 SeccompAction::Errno(EPERM as u32),
                 SeccompAction::Allow,
             )?,

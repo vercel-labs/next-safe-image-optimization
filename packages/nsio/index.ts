@@ -103,7 +103,8 @@ export interface PoolOptions {
    * exceeds it is stopped, and its image fails with `ERR_LIMIT_EXCEEDED_MEMORY`.
    *
    * - On Linux, this is enforced by the OS using [`RLIMIT_DATA`], covering all of the worker's
-   *   memory, including the C encoders (`libwebp`, `mozjpeg`, and `libavif`).
+   *   allocations, including the C encoders (`libwebp`, `mozjpeg`, and `libavif`). A compromised
+   *   worker can only exceed it by tens of MiB (see `docs/safety.md`).
    * - On WASM, this is the maximum size of each instance's [`WebAssembly.Memory`] (at least
    *   32 MiB).
    * - On macOS and Windows, the worker's allocator tracks live allocations, including the C

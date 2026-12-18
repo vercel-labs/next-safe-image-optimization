@@ -2,10 +2,11 @@
 //! `<version> <parent pid> <memory limit in bytes (the pool's limitMemoryBytes), or 0> [flags]`, an empty environment, and pipes
 //! for stdin and stdout. On unix, it instead spawns it once as a fork server (`--fork-server`), which
 //! forks workers with the same setup, except that stdin and stdout are a Unix socket (see
-//! `fork_server.rs`). The only environment variable it may get is
+//! `fork_server.rs`). The only environment variables it may get are
 //! `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES=1`, which runs workers without
 //! seccomp filters if installing them fails (like under QEMU's user mode emulation), instead of
-//! exiting.
+//! exiting, and `NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_RLIMIT_FAILURES=1` (unix), which
+//! does the same for the resource limits: the memory limit's (Linux) and `RLIMIT_CPU`.
 //!
 //! The flags are `--fork-server`, and where to load libavif from (for AVIF output), from
 //! environment variables that `native.ts` reads: `--disable-libavif`, `--disable-libavif-homebrew`
@@ -82,12 +83,20 @@ fn main() {
         }
     }
 
-    // On Linux, `RLIMIT_DATA` enforces the limit (for the C libraries and libavif too), and
-    // elsewhere (or with the `force-count-allocations` feature, too), `ExitOnOom` does. Forked
+    // On Linux, `RLIMIT_DATA` enforces the limit (for the C libraries and libavif too, with
+    // `RLIMIT_AS` below for mappings that it doesn't count), and elsewhere (or with the `force-count-allocations` feature, too), `ExitOnOom` does. Forked
     // workers inherit both.
     nsio_core::set_memory_limit(memory_limit);
+    // Read before forking, because the fork server clears its environment.
+    #[cfg(unix)]
+    let ignore_rlimit_failures =
+        std::env::var_os("NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_RLIMIT_FAILURES")
+            .is_some_and(|value| value == "1");
     #[cfg(target_os = "linux")]
-    if memory_limit > 0 && linux_sandbox::limit_process_memory(memory_limit).is_err() {
+    if memory_limit > 0
+        && linux_sandbox::limit_process_memory(memory_limit).is_err()
+        && !ignore_rlimit_failures
+    {
         exit_immediately(EXIT_SANDBOX_FAILED);
     }
 
@@ -122,6 +131,16 @@ fn main() {
     // capabilities requests, and AVIF transforms).
     nsio_core::init_avif(avif);
 
+    // After everything that's mapped at startup (like libavif), since it's relative to that, and
+    // before forking, so that forked workers inherit it.
+    #[cfg(target_os = "linux")]
+    if memory_limit > 0
+        && linux_sandbox::limit_address_space(memory_limit).is_err()
+        && !ignore_rlimit_failures
+    {
+        exit_immediately(EXIT_SANDBOX_FAILED);
+    }
+
     #[cfg(unix)]
     if fork_server {
         let server = std::process::id();
@@ -143,6 +162,7 @@ fn main() {
         #[cfg(unix)]
         if let Some(ms) = request.cpu_time_limit_ms()
             && cpu_limit::limit_cpu_time(ms).is_err()
+            && !ignore_rlimit_failures
         {
             exit_immediately(EXIT_SANDBOX_FAILED);
         }

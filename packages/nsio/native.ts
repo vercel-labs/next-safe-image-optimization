@@ -65,6 +65,25 @@ function libavifArgs(libavif: LibavifOptions | undefined): string[] {
  */
 const IGNORE_SECCOMP_FAILURES = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_SECCOMP_FAILURES'
 
+/**
+ * Also passed through, on unix. With `1`, workers run without the resource limits that they fail
+ * to set (`limitMemoryBytes`'s on Linux, like without `/proc`, and `cpuTimeoutMs()`'s), instead of
+ * failing with `ERR_WORKER_SPAWN`.
+ */
+const IGNORE_RLIMIT_FAILURES = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DANGEROUSLY_IGNORE_RLIMIT_FAILURES'
+
+/** The worker's environment: empty, except for those variables. */
+function workerEnv(): Record<string, string> {
+  const env: Record<string, string> = {}
+  if (process.platform === 'linux' && process.env[IGNORE_SECCOMP_FAILURES] === '1') {
+    env[IGNORE_SECCOMP_FAILURES] = '1'
+  }
+  if (process.platform !== 'win32' && process.env[IGNORE_RLIMIT_FAILURES] === '1') {
+    env[IGNORE_RLIMIT_FAILURES] = '1'
+  }
+  return env
+}
+
 /** How long the fork server may take to reply, and to reap a worker after killing it. */
 const SERVER_TIMEOUT_MS = 10_000
 const U64_MAX = 2n ** 64n - 1n
@@ -198,10 +217,7 @@ function start(options: NativeOptions, forkServer: boolean): Promise<Started | W
   let child: ChildProcess
   try {
     child = spawn(options.workerPath, args, {
-      env:
-        process.platform === 'linux' && process.env[IGNORE_SECCOMP_FAILURES] === '1'
-          ? { [IGNORE_SECCOMP_FAILURES]: '1' }
-          : {},
+      env: workerEnv(),
       stdio: forkServer ? ['ignore', 'ignore', stderr, 'ipc'] : ['pipe', 'pipe', stderr],
       windowsHide: true,
     })

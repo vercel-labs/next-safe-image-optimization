@@ -1,7 +1,7 @@
 //! Decoders. `image` detects the format from its magic bytes (never file extensions or content
-//! types). Raster formats are decoded with `image`'s decoders, except AVIF (see `avif.rs`), and
-//! JPEGs that are about to be shrunk, which are decoded at a reduced size (see `jpeg.rs`).
-//! Anything else that looks like an SVG is rendered with resvg (see `svg.rs`).
+//! types). Raster formats are decoded with `image`'s decoders, except AVIF (see `avif.rs`) and
+//! JPEG (see `jpeg.rs`, using `zune-jpeg` directly). Anything else that looks like an SVG is
+//! rendered with resvg (see `svg.rs`).
 //!
 //! The worker's memory limits and the caller's timeout bound what decoders can do, so the only
 //! check before decoding is the pixel limit (and the caller's allowed formats, and animation).
@@ -15,7 +15,6 @@ use std::io::Cursor;
 use std::sync::Once;
 
 use image::codecs::gif::GifDecoder;
-use image::codecs::jpeg::JpegDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::tiff::TiffDecoder;
 use image::codecs::webp::WebPDecoder;
@@ -25,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use typeshare_annotation::typeshare;
 
 use crate::decode::avif::AvifDecoder;
+use crate::decode::jpeg::Jpeg;
 use crate::decode::svg::Svg;
 use crate::error::{Error, Result};
 use crate::limits::{Animated, Limits};
@@ -145,6 +145,7 @@ fn detect(input: &[u8]) -> Result<InputFormat> {
 
 pub fn header(input: &[u8], limits: &Limits) -> Result<Header> {
     match open(input, limits)? {
+        InputFormat::Jpeg => Ok(Jpeg::parse(input, limits)?.header()),
         InputFormat::Svg => Ok(Svg::parse(input, limits)?.header()),
         format => Ok(raster_header(input, format, limits)?.0),
     }
@@ -160,6 +161,17 @@ pub fn decode(
     load_shrink: impl FnOnce(u32, u32, Orientation) -> f64,
 ) -> Result<Decoded> {
     match open(input, limits)? {
+        InputFormat::Jpeg => {
+            let jpeg = Jpeg::parse(input, limits)?;
+            let header = jpeg.header();
+            let shrink = load_shrink(header.width, header.height, header.orientation);
+            let (image, reduced) = jpeg.decode(shrink)?;
+            Ok(Decoded {
+                header,
+                image,
+                reduced,
+            })
+        }
         InputFormat::Svg => {
             let svg = Svg::parse(input, limits)?;
             // Vector images have no EXIF orientation, so only explicit rotation applies.
@@ -175,22 +187,6 @@ pub fn decode(
         }
         format => {
             let (header, decoder) = raster_header(input, format, limits)?;
-            if format == InputFormat::Jpeg
-                && let Some(scale) =
-                    jpeg::choose_scale(load_shrink(header.width, header.height, header.orientation))
-                && let Some(image) = jpeg::decode_scaled(input, scale)?
-            {
-                let reduced = Reduced {
-                    width: header.width,
-                    height: header.height,
-                    ratio: jpeg::ratio(scale),
-                };
-                return Ok(Decoded {
-                    header,
-                    image,
-                    reduced: Some(reduced),
-                });
-            }
             // For animations, this is the first frame.
             let image = DynamicImage::from_decoder(decoder)?;
             let image = normalize(drop_opaque_gif_alpha(format, image));
@@ -221,7 +217,6 @@ fn raster_decoder<'a>(
     };
     let reader = Cursor::new(input);
     let mut decoder: Box<dyn ImageDecoder> = match format {
-        InputFormat::Jpeg => Box::new(JpegDecoder::new(reader)?),
         InputFormat::Png => {
             let decoder = PngDecoder::with_limits(reader, limits.image_limits())?;
             reject_animated(&mut || Ok(decoder.is_apng()?))?;
@@ -242,7 +237,12 @@ fn raster_decoder<'a>(
             reject_animated(&mut || Ok(avif::has_sequence_brand(input)))?;
             Box::new(AvifDecoder::new(reader)?)
         }
-        InputFormat::Svg => return Err(Error::Internal("SVG is not a raster format".into())),
+        InputFormat::Jpeg | InputFormat::Svg => {
+            return Err(Error::Internal(format!(
+                "{} is not decoded via image::ImageDecoder",
+                format.name().to_uppercase()
+            )));
+        }
     };
     decoder.set_limits(limits.image_limits())?;
     Ok(decoder)

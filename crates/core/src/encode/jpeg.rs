@@ -126,7 +126,9 @@ mod tests {
     }
 
     fn decode(jpeg: &[u8]) -> DynamicImage {
-        image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).unwrap()
+        crate::decode::decode(jpeg, &crate::limits::Limits::default(), |_, _, _| 1.0)
+            .unwrap()
+            .image
     }
 
     #[test]

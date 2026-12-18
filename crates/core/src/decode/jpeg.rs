@@ -1,24 +1,130 @@
-//! Reduced-size JPEG decoding, like sharp's shrink-on-load: when a JPEG is about to be shrunk by 5x
-//! or more, zune-jpeg's reduced IDCT decodes it straight to 1/4 or 1/8 of its size, so the
-//! full-size pixels never exist. See [`choose_scale`] for why there's no 1/2.
+//! JPEG decoding via `zune-jpeg` directly, without `image`'s `JpegDecoder` wrapper (which copies
+//! the input into a `Vec<u8>` and re-parses headers for dimensions, EXIF, ICC, and decoding).
 //!
-//! `image` doesn't expose reduced-IDCT decoding, so this calls zune-jpeg directly (the same crate
-//! and version that `image` uses, adding no decoder). The header (dimensions, orientation, ICC
-//! profile) and full-size decoding still go through `image`'s decoder.
+//! When a JPEG is about to be shrunk by 5x or more, zune-jpeg's reduced IDCT decodes it straight
+//! to 1/4 or 1/8 of its size, so the full-size pixels never exist. See [`choose_scale`] for why
+//! there's no 1/2.
 
+use image::metadata::Orientation;
 use image::{DynamicImage, GrayAlphaImage, GrayImage, RgbImage, RgbaImage};
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
-use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
+use zune_jpeg::{JpegDecoder, JpegScale};
 
+use crate::decode::{Header, InputFormat};
 use crate::error::{Error, Result};
+use crate::limits::Limits;
+use crate::ops::Reduced;
 
-pub use zune_jpeg::JpegScale;
+pub struct Jpeg<'a> {
+    decoder: JpegDecoder<ZCursor<&'a [u8]>>,
+    width: u32,
+    height: u32,
+    out_color: ColorSpace,
+}
+
+impl<'a> Jpeg<'a> {
+    pub fn parse(input: &'a [u8], limits: &Limits) -> Result<Self> {
+        // Don't set zune-jpeg's dimension limits (`Limits::check_input_pixels` checks them below).
+        let options = DecoderOptions::default()
+            .set_strict_mode(false)
+            .set_max_width(usize::MAX)
+            .set_max_height(usize::MAX);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(input), options);
+        decoder.decode_headers().map_err(decode_error)?;
+        let (width, height) = decoder.dimensions().expect("headers were decoded");
+        // JPEG dimensions are u16, so they always fit in u32.
+        let (width, height) = (width as u32, height as u32);
+        limits.check_input_pixels(width, height)?;
+
+        let in_color = decoder.input_colorspace().expect("headers were decoded");
+        // Match `image`'s `to_supported_color_space`: CMYK and other color spaces become RGB.
+        let out_color = match in_color {
+            ColorSpace::RGB | ColorSpace::RGBA | ColorSpace::Luma | ColorSpace::LumaA => in_color,
+            _ => ColorSpace::RGB,
+        };
+        decoder.set_options(decoder.options().jpeg_set_out_colorspace(out_color));
+
+        Ok(Jpeg {
+            decoder,
+            width,
+            height,
+            out_color,
+        })
+    }
+
+    pub fn header(&self) -> Header {
+        let orientation = self
+            .decoder
+            .exif()
+            .and_then(|exif| Orientation::from_exif_chunk(exif))
+            .unwrap_or(Orientation::NoTransforms);
+        Header {
+            format: InputFormat::Jpeg,
+            width: self.width,
+            height: self.height,
+            has_alpha: self.out_color.has_alpha(),
+            orientation,
+            icc_profile: self.decoder.icc_profile(),
+        }
+    }
+
+    pub fn decode(mut self, shrink: f64) -> Result<(DynamicImage, Option<Reduced>)> {
+        if let Some(scale) = choose_scale(shrink)
+            && let Some(image) = self.decode_scaled(scale)?
+        {
+            let reduced = Reduced {
+                width: self.width,
+                height: self.height,
+                ratio: ratio(scale),
+            };
+            return Ok((image, Some(reduced)));
+        }
+        let len = self
+            .decoder
+            .output_buffer_size()
+            .ok_or_else(|| Error::Decode("JPEG output size overflows".into()))?;
+        let mut pixels = vec![0; len];
+        self.decoder
+            .decode_into(&mut pixels)
+            .map_err(decode_error)?;
+        let image = into_image(self.out_color, self.width, self.height, pixels)?;
+        Ok((image, None))
+    }
+
+    /// Decodes at a reduced IDCT `scale`. Returns `None` if zune-jpeg can't decode this image at a
+    /// reduced size (lossless JPEG, or a height that's only declared after the first scan), so the
+    /// caller decodes at full size instead.
+    fn decode_scaled(&mut self, scale: JpegScale) -> Result<Option<DynamicImage>> {
+        let (Some((width, height)), Some(len)) = (
+            self.decoder.scaled_dimensions(scale),
+            self.decoder.scaled_output_buffer_size(scale),
+        ) else {
+            return Ok(None);
+        };
+        let mut pixels = vec![0; len];
+        self.decoder
+            .decode_scaled_into(scale, &mut pixels)
+            .map_err(decode_error)?;
+        into_image(self.out_color, width as u32, height as u32, pixels).map(Some)
+    }
+}
+
+fn into_image(color: ColorSpace, width: u32, height: u32, pixels: Vec<u8>) -> Result<DynamicImage> {
+    let image: Option<DynamicImage> = match color {
+        ColorSpace::RGB => RgbImage::from_raw(width, height, pixels).map(Into::into),
+        ColorSpace::RGBA => RgbaImage::from_raw(width, height, pixels).map(Into::into),
+        ColorSpace::Luma => GrayImage::from_raw(width, height, pixels).map(Into::into),
+        ColorSpace::LumaA => GrayAlphaImage::from_raw(width, height, pixels).map(Into::into),
+        _ => unreachable!("the output color space is one of the four above"),
+    };
+    image.ok_or_else(|| Error::Internal("JPEG output has the wrong length".into()))
+}
 
 /// The ratio of `scale`, as a float.
-pub fn ratio(scale: JpegScale) -> f64 {
+fn ratio(scale: JpegScale) -> f64 {
     scale.numerator() as f64 / scale.denominator() as f64
 }
 
@@ -36,7 +142,7 @@ pub fn ratio(scale: JpegScale) -> f64 {
 /// (x86-64, AVX2). It also leaves less of the shrink to the resampler's better filter. Revisit if
 /// zune-jpeg vectorizes its reduced IDCTs. zune-jpeg also supports the other `n/8` ratios, which
 /// are scalar too, and which libvips doesn't use.
-pub fn choose_scale(shrink: f64) -> Option<JpegScale> {
+fn choose_scale(shrink: f64) -> Option<JpegScale> {
     if !shrink.is_finite() {
         return None;
     }
@@ -47,52 +153,6 @@ pub fn choose_scale(shrink: f64) -> Option<JpegScale> {
     } else {
         None
     }
-}
-
-/// Decodes `input` at `scale`, with the same color handling as `image`'s JPEG decoder (CMYK and
-/// other color spaces become RGB). Returns `None` if zune-jpeg can't decode this image at a reduced
-/// size (lossless JPEG, or a height that's only declared after the first scan), so that the caller
-/// decodes it at full size instead.
-pub fn decode_scaled(input: &[u8], scale: JpegScale) -> Result<Option<DynamicImage>> {
-    // The same options as `image`'s decoder: it doesn't set zune-jpeg's dimension limits, and
-    // neither do we (`Limits::check_input_pixels` already ran, on the full size).
-    let options = DecoderOptions::default()
-        .set_strict_mode(false)
-        .set_max_width(usize::MAX)
-        .set_max_height(usize::MAX);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(input), options);
-    decoder.decode_headers().map_err(decode_error)?;
-    let in_color = decoder.input_colorspace().expect("headers were decoded");
-    // Like `image`'s `to_supported_color_space`.
-    let out_color = match in_color {
-        ColorSpace::RGB | ColorSpace::RGBA | ColorSpace::Luma | ColorSpace::LumaA => in_color,
-        _ => ColorSpace::RGB,
-    };
-    decoder.set_options(decoder.options().jpeg_set_out_colorspace(out_color));
-
-    let (Some((width, height)), Some(len)) = (
-        decoder.scaled_dimensions(scale),
-        decoder.scaled_output_buffer_size(scale),
-    ) else {
-        return Ok(None);
-    };
-    let mut pixels = vec![0; len];
-    decoder
-        .decode_scaled_into(scale, &mut pixels)
-        .map_err(decode_error)?;
-
-    // JPEG dimensions are u16, so scaled dimensions always fit in u32.
-    let (width, height) = (width as u32, height as u32);
-    let image: Option<DynamicImage> = match out_color {
-        ColorSpace::RGB => RgbImage::from_raw(width, height, pixels).map(Into::into),
-        ColorSpace::RGBA => RgbaImage::from_raw(width, height, pixels).map(Into::into),
-        ColorSpace::Luma => GrayImage::from_raw(width, height, pixels).map(Into::into),
-        ColorSpace::LumaA => GrayAlphaImage::from_raw(width, height, pixels).map(Into::into),
-        _ => unreachable!("the output color space is one of the four above"),
-    };
-    image
-        .map(Some)
-        .ok_or_else(|| Error::Internal("reduced JPEG output has the wrong length".into()))
 }
 
 /// Like `image`'s mapping of zune-jpeg's errors (`ImageError::from_jpeg`), then ours.
@@ -141,7 +201,11 @@ mod tests {
                 JpegScale::ThreeQuarters,
                 JpegScale::SevenEighths,
             ] {
-                let image = decode_scaled(&input, scale).unwrap().unwrap();
+                let image = Jpeg::parse(&input, &Limits::default())
+                    .unwrap()
+                    .decode_scaled(scale)
+                    .unwrap()
+                    .unwrap();
                 let (n, d) = (scale.numerator() as u32, scale.denominator() as u32);
                 assert_eq!(
                     (image.width(), image.height()),

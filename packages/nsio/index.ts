@@ -2,6 +2,7 @@ import { availableParallelism } from 'node:os'
 
 import { resolve } from 'node:path'
 
+import { Cgroups } from './cgroup.js'
 import { NativeBackend, findWorker } from './native.js'
 import { MAX_JSON_BYTES, VERSION, encodeOptions, invalidOptions } from './protocol.js'
 import type {
@@ -123,6 +124,29 @@ export interface PoolOptions {
    * Default: 512 MiB
    */
   limitMemoryBytes?: number
+  /**
+   * Runs each native worker on Linux in its own [cgroup] (v2), on top of the limits above. Its
+   * memory limit (`limitMemoryBytes`) also counts the worker's stack and the kernel memory used
+   * for the worker, and it can't start other processes or threads. A worker killed by it fails
+   * with `ERR_LIMIT_EXCEEDED_MEMORY`.
+   *
+   * - `'auto'` creates the cgroups next to this process's own cgroup (in its parent), which is
+   *   where systemd's `Delegate=yes` with `DelegateSubgroup=` puts them.
+   * - Any other string is the absolute path of a cgroup to create them in, like
+   *   `/sys/fs/cgroup/my-app`.
+   *
+   * Either way, that cgroup must be writable by this process, contain this process (in a child
+   * cgroup), and have no processes of its own. Otherwise, creating the pool fails with
+   * `ERR_BACKEND_UNAVAILABLE`. See `docs/safety.md`.
+   *
+   * The `NEXT_SAFE_IMAGE_OPTIMIZATION_CGROUP` environment variable sets the default. Ignored on
+   * other platforms and when using WASM.
+   *
+   * [cgroup]: https://docs.kernel.org/admin-guide/cgroup-v2.html
+   *
+   * Default: none
+   */
+  cgroup?: string
 }
 
 /**
@@ -396,6 +420,7 @@ const BACKEND_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_BACKEND'
 const DISABLE_LIBAVIF_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF'
 const DISABLE_LIBAVIF_HOMEBREW_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_DISABLE_LIBAVIF_HOMEBREW'
 const LIBAVIF_PATH_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_LIBAVIF_PATH'
+const CGROUP_VARIABLE = 'NEXT_SAFE_IMAGE_OPTIMIZATION_CGROUP'
 
 /** @internal `Pool.run()`'s options, already validated. */
 export interface InternalRunOptions {
@@ -421,6 +446,10 @@ function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerA
   const disableLibAvif: unknown = options.disableLibAvif ?? false
   if (typeof disableLibAvif !== 'boolean') {
     throw invalid('disableLibAvif', 'boolean', disableLibAvif)
+  }
+  const cgroup: unknown = options.cgroup ?? (process.env[CGROUP_VARIABLE] || undefined)
+  if (cgroup !== undefined && typeof cgroup !== 'string') {
+    throw invalid('cgroup', 'string', cgroup)
   }
   const replaceWorkerAfter = optional(options.replaceWorkerAfter, (v) =>
     checkInteger('replaceWorkerAfter', v, 0),
@@ -466,6 +495,14 @@ function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerA
     return wasm(`${noNative} `)
   }
   const libavifPath = process.env[LIBAVIF_PATH_VARIABLE] || undefined
+  let cgroups: Cgroups | undefined
+  if (cgroup !== undefined && process.platform === 'linux') {
+    try {
+      cgroups = new Cgroups(cgroup, memoryLimit)
+    } catch (error) {
+      throw unavailable(`The cgroup option can't be used: ${(error as Error).message}.`)
+    }
+  }
   const nativeReplaceWorkerAfter = replaceWorkerAfter ?? (process.platform === 'win32' ? 64 : 1)
   const native = new NativeBackend({
     workerPath: worker.path,
@@ -479,6 +516,7 @@ function createBackend(options: PoolOptions): { backend: Backend; replaceWorkerA
     replaceWorkerAfter: nativeReplaceWorkerAfter,
     memoryLimit,
     forkServer,
+    cgroups,
     // Local builds show the worker's stderr. Installed ones discard it (rav1d logs errors there).
     inheritStderr: worker.local,
   })

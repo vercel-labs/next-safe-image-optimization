@@ -327,6 +327,19 @@ jobs:
           echo "NEXT_SAFE_IMAGE_OPTIMIZATION_WORKER_PATH=$GITHUB_WORKSPACE/${workers[0]}" >> "$GITHUB_ENV"
       # Bash expands the glob (Node.js 20's test runner doesn't), including on Windows.
       - run: node --test packages/nsio/test/*.test.js
+      # The `cgroup` pool option needs a cgroup that the tests may create cgroups in, which the
+      # step above may not have (so it skips them). This makes one that the runner's user owns,
+      # and moves this shell into a child of it, which is the layout that `'auto'` looks for
+      # (like systemd's `Delegate=yes` with `DelegateSubgroup=`, which Ubuntu 22.04's doesn't have).
+      - name: Test the cgroup option
+        if: runner.os == 'Linux'
+        run: |
+          cgroup=/sys/fs/cgroup/nsio-test
+          sudo mkdir "$cgroup"
+          sudo chown "$(id -u)" "$cgroup" "$cgroup/cgroup.procs" "$cgroup/cgroup.subtree_control"
+          mkdir "$cgroup/main"
+          echo $$ | sudo tee "$cgroup/main/cgroup.procs" > /dev/null
+          NSIO_TEST_REQUIRE_CGROUP=1 node --test packages/nsio/test/cgroup.test.js
 
   test-musl:
     name: Test ${{ matrix.target }} - node@${{ matrix.node.version }}

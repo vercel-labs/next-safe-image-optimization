@@ -300,6 +300,27 @@ const pool = new Pool({
    * [`WebAssembly.Memory`]: https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/Memory
    */
   limitMemoryBytes: 512 * 1024 * 1024, // 512 MiB
+  /**
+   * Runs each native worker on Linux in its own [cgroup] (v2), on top of the limits above. Its
+   * memory limit (`limitMemoryBytes`) also counts the worker's stack and the kernel memory used
+   * for the worker, and it can't start other processes or threads. A worker killed by it fails
+   * with `ERR_LIMIT_EXCEEDED_MEMORY`.
+   *
+   * - `'auto'` creates the cgroups next to this process's own cgroup (in its parent), which is
+   *   where systemd's `Delegate=yes` with `DelegateSubgroup=` puts them.
+   * - Any other string is the absolute path of a cgroup to create them in, like
+   *   `/sys/fs/cgroup/my-app`.
+   *
+   * Either way, that cgroup must be writable by this process, contain this process (in a child
+   * cgroup), and have no processes of its own. Otherwise, creating the pool fails with
+   * `ERR_BACKEND_UNAVAILABLE`. See `docs/safety.md`.
+   *
+   * The `NEXT_SAFE_IMAGE_OPTIMIZATION_CGROUP` environment variable sets the default. Ignored on
+   * other platforms and when using WASM.
+   *
+   * [cgroup]: https://docs.kernel.org/admin-guide/cgroup-v2.html
+   */
+  cgroup: undefined,
 })
 
 const output = await pool.prepare(input).timeoutMs(10_000).webp().toBuffer()
@@ -387,6 +408,7 @@ There are a couple of cases where `SafeImageOptimizationError` is not used:
 ## Additional documentation
 
 - **[Safety model](docs/safety.md)** — decoders, worker isolation, sandboxing, and resource limits
+- **[Worker cgroups](docs/cgroups.md)** — setting up Linux cgroup v2 isolation for workers
 - **[Differences from sharp](docs/sharp.md)** — API, operation, and format differences
 - **[Color handling](docs/colors.md)** — sRGB conversion, ICC profiles, bit depth, CMYK, and HDR
 - **[Platform support](docs/platforms.md)** — supported operating systems, CPU architectures, and comparison with sharp

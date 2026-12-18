@@ -2,6 +2,7 @@
 //! and riscv64) seccomp filters.
 
 use std::io;
+use std::path::Path;
 
 /// The most the main thread's stack may grow to (Linux's usual default), since `RLIMIT_DATA`
 /// doesn't count it, and the limit inherited from Node may be unlimited.
@@ -85,6 +86,17 @@ pub fn limit_address_space(bytes: u64) -> io::Result<()> {
             .saturating_add(bytes)
             .saturating_add(ADDRESS_SPACE_SLACK_BYTES),
     )
+}
+
+/// Moves this process into a cgroup (v2) that the parent created, with its own `memory.max` and
+/// `pids.max` (the `cgroup` pool option, see `packages/nsio/cgroup.ts`). Unlike the rlimits, it
+/// counts the memory that the worker really uses, including the kernel's for it (like page tables).
+///
+/// Memory stays charged to the cgroup that allocated it, so call this before allocating anything
+/// that matters. The seccomp filters keep the worker in: leaving (or raising the limit, since the
+/// cgroup's files belong to the worker's own user) takes `open`.
+pub fn join_cgroup(cgroup: &Path) -> io::Result<()> {
+    std::fs::write(cgroup.join("cgroup.procs"), "0")
 }
 
 /// Asks the kernel to kill us when the parent exits. Strictly, this fires when the parent *thread*

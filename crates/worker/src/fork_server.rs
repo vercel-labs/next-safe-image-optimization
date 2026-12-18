@@ -11,8 +11,9 @@
 //!
 //! The parent sends `Message`s (keep in sync with `packages/nsio/native.ts`):
 //!
-//! - `spawn`: forks a worker. The server replies `spawned` with the worker's pid and socket, or
-//!   `spawnFailed`.
+//! - `spawn`: forks a worker, which moves itself into the message's `cgroup`, if it has one (Linux,
+//!   see `linux_sandbox::join_cgroup`). The server replies `spawned` with the worker's pid and
+//!   socket, or `spawnFailed`.
 //! - `kill`: kills the worker, unless it already exited. Ids aren't reused, and the server forgets
 //!   an id when it reaps the worker, so a late `kill` can't hit a reused pid.
 //!
@@ -45,8 +46,15 @@ struct Worker {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 enum Message {
-    Spawn { id: u64 },
-    Kill { id: u64 },
+    Spawn {
+        id: u64,
+        /// A cgroup's path.
+        #[serde(default)]
+        cgroup: Option<String>,
+    },
+    Kill {
+        id: u64,
+    },
 }
 
 #[derive(Serialize)]
@@ -145,7 +153,7 @@ pub fn serve() {
                     );
                 }
                 Event::Message(Message::Kill { id }) => kill(&workers, id),
-                Event::Message(Message::Spawn { id }) => {
+                Event::Message(Message::Spawn { id, cgroup }) => {
                     let (ours, theirs) = match UnixStream::pair() {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -162,6 +170,15 @@ pub fn serve() {
                     match unsafe { libc::fork() } {
                         0 => {
                             on_sigchld(libc::SIG_DFL);
+                            // First, so that the cgroup counts everything the worker allocates.
+                            #[cfg(target_os = "linux")]
+                            if let Some(cgroup) = cgroup
+                                && nsio_worker::linux_sandbox::join_cgroup(cgroup.as_ref()).is_err()
+                            {
+                                exit_immediately(EXIT_SANDBOX_FAILED);
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            let _ = cgroup;
                             let fd = theirs.as_raw_fd();
                             if unsafe { libc::dup2(fd, libc::STDIN_FILENO) } < 0
                                 || unsafe { libc::dup2(fd, libc::STDOUT_FILENO) } < 0

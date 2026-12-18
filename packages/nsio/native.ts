@@ -7,6 +7,7 @@ import type { Socket } from 'node:net'
 import { constants } from 'node:os'
 import { resolve } from 'node:path'
 
+import type { Cgroups } from './cgroup.js'
 import { isMusl } from './musl.js'
 import {
   EXIT_OUT_OF_MEMORY,
@@ -34,6 +35,8 @@ export interface NativeOptions extends WorkerPoolOptions {
   inheritStderr?: boolean
   /** Where workers load libavif from, for AVIF output (see `Pool.outputFormats()`). */
   libavif?: LibavifOptions
+  /** Runs each worker in its own cgroup (Linux, the `cgroup` pool option). */
+  cgroups?: Cgroups
 }
 
 export interface LibavifOptions {
@@ -202,9 +205,14 @@ interface Started {
 
 /**
  * Spawns the worker binary, and resolves once it starts. A worker gets pipes for stdin and stdout,
- * and the fork server gets an IPC channel instead (fd 3, see `node_ipc.rs`).
+ * and the fork server gets an IPC channel instead (fd 3, see `node_ipc.rs`). A worker moves itself
+ * into `cgroup` (the fork server's workers get theirs in its `spawn` message).
  */
-function start(options: NativeOptions, forkServer: boolean): Promise<Started | WorkerError> {
+function start(
+  options: NativeOptions,
+  forkServer: boolean,
+  cgroup?: string,
+): Promise<Started | WorkerError> {
   const memoryLimit = BigInt(options.memoryLimit) > U64_MAX ? U64_MAX : BigInt(options.memoryLimit)
   const args = [
     VERSION,
@@ -212,6 +220,7 @@ function start(options: NativeOptions, forkServer: boolean): Promise<Started | W
     String(memoryLimit),
     ...(forkServer ? ['--fork-server'] : []),
     ...libavifArgs(options.libavif),
+    ...(cgroup === undefined ? [] : ['--cgroup', cgroup]),
   ]
   const stderr = options.inheritStderr ? 'inherit' : 'ignore'
   let child: ChildProcess
@@ -322,7 +331,9 @@ class ForkedWorker implements WorkerProcess {
 // isn't Node, but hasn't changed significantly since Node 0.8 in 2012, and Bun and Deno use the
 // same protocol, see `crates/worker/src/node_ipc.rs`). Keep in sync with
 // `crates/worker/src/fork_server.rs`. The server is trusted, so replies aren't validated.
-type Message = { type: 'spawn'; id: number } | { type: 'kill'; id: number }
+type Message =
+  /** The worker moves itself into `cgroup` (a path), if there is one. */
+  { type: 'spawn'; id: number; cgroup?: string } | { type: 'kill'; id: number }
 type Reply =
   /** Sent with the worker's socket. */
   | { type: 'spawned'; id: number; pid: number }
@@ -381,7 +392,7 @@ class ForkServer {
     return this.#onExited
   }
 
-  async fork(): Promise<ForkResult> {
+  async fork(cgroup?: string): Promise<ForkResult> {
     if (this.#exited) {
       return { failure: this.#failure, serverExited: true }
     }
@@ -397,7 +408,7 @@ class ForkServer {
         this.#spawns.delete(id)
         resolve(spawn)
       })
-      this.#send({ type: 'spawn', id })
+      this.#send({ type: 'spawn', id, cgroup })
     })
     if (spawn === undefined || 'error' in spawn) {
       this.#workers.delete(id)
@@ -488,6 +499,8 @@ class ForkServer {
  */
 class NativeWorker implements PoolWorker {
   #process: WorkerProcess
+  /** Resolves when the process exits, with how to report that. */
+  #exited: Promise<WorkerError>
   #events: WorkerEvents
   /** The current request's limit, until it has a response. */
   #maxResponseBytes: number | undefined
@@ -497,10 +510,11 @@ class NativeWorker implements PoolWorker {
   /** Bytes received of `#header`, or once it's complete, of `#response`. */
   #received = 0
 
-  constructor(process: WorkerProcess, events: WorkerEvents) {
+  constructor(process: WorkerProcess, exited: Promise<WorkerError>, events: WorkerEvents) {
     this.#process = process
+    this.#exited = exited
     this.#events = events
-    const closed = () => events.failed(process.exited)
+    const closed = () => events.failed(exited)
     process.output.on('data', (chunk: Buffer) => this.#onData(chunk))
     process.output.on('end', closed)
     process.output.on('close', closed)
@@ -517,7 +531,7 @@ class NativeWorker implements PoolWorker {
     this.#process.kill()
     this.#process.input.destroy()
     this.#process.output.destroy()
-    return this.#process.exited
+    return this.#exited
   }
 
   ref(ref: boolean) {
@@ -590,8 +604,25 @@ export class NativeBackend extends WorkerPool<NativeWorker> {
   }
 
   protected async startWorker(events: WorkerEvents): Promise<NativeWorker | WorkerError> {
-    const process = await this.#spawn()
-    return 'code' in process ? process : new NativeWorker(process, events)
+    const { cgroups } = this.#options
+    if (cgroups === undefined) {
+      const process = await this.#spawn()
+      return 'code' in process ? process : new NativeWorker(process, process.exited, events)
+    }
+    let cgroup
+    try {
+      cgroup = cgroups.acquire()
+    } catch (error) {
+      return failure('ERR_WORKER_SPAWN', `failed to create a cgroup: ${String(error)}`)
+    }
+    const process = await this.#spawn(cgroup.path)
+    if ('code' in process) {
+      cgroups.release(cgroup)
+      return process
+    }
+    // Before the pool sees the exit, so the cgroup is free by the time it starts the next worker.
+    const exited = process.exited.then((exit) => cgroups.release(cgroup, exit) ?? exit)
+    return new NativeWorker(process, exited, events)
   }
 
   protected async workersExited() {
@@ -599,24 +630,27 @@ export class NativeBackend extends WorkerPool<NativeWorker> {
     if (server instanceof ForkServer) {
       await server.close()
     }
+    this.#options.cgroups?.close()
   }
 
-  async #spawn(): Promise<WorkerProcess | WorkerError> {
+  async #spawn(cgroup?: string): Promise<WorkerProcess | WorkerError> {
     if ((this.#options.forkServer ?? true) && process.platform !== 'win32') {
-      return this.#fork()
+      return this.#fork(cgroup)
     }
-    const started = await start(this.#options, false)
+    const started = await start(this.#options, false, cgroup)
     return 'code' in started ? started : new SpawnedWorker(started)
   }
 
-  async #fork(): Promise<WorkerProcess | WorkerError> {
+  async #fork(cgroup?: string): Promise<WorkerProcess | WorkerError> {
     // Retries once, in case the server exited since the last fork.
     for (let attempt = 0; ; attempt++) {
       const fresh = this.#forkServer === undefined
       const pending = (this.#forkServer ??= ForkServer.start(this.#options))
       const server = await pending
       const result: ForkResult =
-        server instanceof ForkServer ? await server.fork() : { failure: server, serverExited: true }
+        server instanceof ForkServer
+          ? await server.fork(cgroup)
+          : { failure: server, serverExited: true }
       if ('worker' in result) {
         return result.worker
       }

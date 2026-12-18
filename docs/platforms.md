@@ -23,7 +23,7 @@ All limits (`limitInputPixels`, `limitOutputBytes`, `timeoutMs`, `decodeTimeoutM
 
 | Platform                          | System call sandbox  | Memory enforcement (`limitMemoryBytes`)    | CPU time limit (`cpuTimeoutMs`) | Fast worker startup (`forkServer`) |
 | --------------------------------- | -------------------- | ------------------------------------------ | ------------------------------- | ---------------------------------- |
-| Linux (`x64`, `arm64`, `riscv64`) | Yes, using `seccomp` | OS (`RLIMIT_DATA`)                         | Yes (`RLIMIT_CPU`)              | Yes                                |
+| Linux (`x64`, `arm64`, `riscv64`) | Yes, using `seccomp` | OS (`RLIMIT_DATA`, optionally a cgroup)    | Yes (`RLIMIT_CPU`)              | Yes                                |
 | macOS (`arm64`, `x64`)            | No                   | Worker allocator (estimated for `libavif`) | Yes (`RLIMIT_CPU`)              | Yes                                |
 | Windows (`x64`, `arm64`)          | No                   | Worker allocator (estimated for `libavif`) | No                              | No (spawns each worker)            |
 | WebAssembly (all OSes)            | Yes, using WASM      | WebAssembly runtime (memory maximum)       | No                              | N/A (worker threads)               |

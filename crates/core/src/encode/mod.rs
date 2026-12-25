@@ -79,7 +79,11 @@ pub fn encode(img: DynamicImage, spec: &OutputSpec, limits: &Limits) -> Result<E
 /// Composites onto black and drops the alpha channel, like sharp/libvips does for formats without
 /// alpha. Compositing onto black is the same as premultiplying.
 fn flatten(img: DynamicImage) -> DynamicImage {
-    let premultiply = |c: u8, a: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+    let premultiply = |c: u8, a: u8| {
+        // Round c * a / 255 using operations that fit in 16-bit SIMD lanes.
+        let biased = u16::from(c) * u16::from(a) + 128;
+        ((biased + (biased >> 8)) >> 8) as u8
+    };
     match img {
         DynamicImage::ImageRgba8(img) => {
             let mut out = image::RgbImage::new(img.width(), img.height());
@@ -110,4 +114,28 @@ fn check_dimensions(img: &DynamicImage, max: u32, format: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_rounds_premultiplied_channels_to_nearest() {
+        let rgba = image::RgbaImage::from_fn(256, 256, |color, alpha| {
+            let color = color as u8;
+            image::Rgba([
+                color,
+                color.wrapping_add(85),
+                color.wrapping_add(170),
+                alpha as u8,
+            ])
+        });
+        let flattened = flatten(rgba.clone().into());
+        for (rgb, rgba) in flattened.as_rgb8().unwrap().pixels().zip(rgba.pixels()) {
+            let [r, g, b, a] = rgba.0;
+            let expected = [r, g, b].map(|c| ((u32::from(c) * u32::from(a) + 127) / 255) as u8);
+            assert_eq!(rgb.0, expected);
+        }
+    }
 }
